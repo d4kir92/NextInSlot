@@ -57,6 +57,7 @@ function NextInSlot:GetSettingsWindow()
     self.SettingsWindow = win
     win:SuspendLayout()
     win:AddSearch()
+    if win.AddDiscordFooter then win:AddDiscordFooter("https://discord.gg/RQbeDS5svP") end
 
     win:AddCategory({
         label = "LID_CAT_GENERAL",
