@@ -95,6 +95,9 @@ NextInSlot.DEFAULTS_DB = {
     TOOLTIP_SOURCE = true,
     TOOLTIP_TAGS = true,
     TOOLTIP_SCORE = true,
+    ITEM_OVERLAYS = true,
+    GROUPLOOT_DESIGN = "default",
+    GROUPLOOT_VOTES = true,
     COMPENDIUM_TAB = true,
     FILTER_USABLE = true,
     FILTER_UPGRADES_ONLY = false,
@@ -114,6 +117,7 @@ function NextInSlot:EnsureDB()
     if type(NEXTINSLOT_DB.liveCache) ~= "table" then NEXTINSLOT_DB.liveCache = {} end
     if type(NEXTINSLOT_PC.favorites) ~= "table" then NEXTINSLOT_PC.favorites = {} end
     if type(NEXTINSLOT_PC.bis) ~= "table" then NEXTINSLOT_PC.bis = {} end
+    if type(NEXTINSLOT_PC.planned) ~= "table" then NEXTINSLOT_PC.planned = {} end
     if type(NEXTINSLOT_PC.specGroups) ~= "table" then NEXTINSLOT_PC.specGroups = {} end
     if type(NEXTINSLOT_PC.sourceFilters) ~= "table" then NEXTINSLOT_PC.sourceFilters = {} end
     return NEXTINSLOT_DB, NEXTINSLOT_PC
@@ -199,6 +203,30 @@ function NextInSlot:IsBisItem(itemId, specKey, slotId)
     return false
 end
 
+function NextInSlot:IsBisItemAnySpec(itemId)
+    if not itemId then return false, false end
+    local _, pc = self:EnsureDB()
+    local activeSpec = self.GetActiveSpecKey and self:GetActiveSpecKey() or nil
+    local dualSpec = self.GetDualSpecKey and self:GetDualSpecKey() or nil
+    local found = false
+    local foundMain = false
+    for specKey, bySpec in pairs(pc.bis) do
+        if type(bySpec) == "table" then
+            for _, savedId in pairs(bySpec) do
+                if savedId == itemId then
+                    found = true
+                    if specKey == activeSpec or specKey == dualSpec then
+                        foundMain = true
+                        return true, true
+                    end
+                end
+            end
+        end
+    end
+
+    return found, foundMain
+end
+
 function NextInSlot:ToggleBisItem(itemId, specKey, slotId)
     if not itemId or not specKey or not slotId then return false end
     local _, pc = self:EnsureDB()
@@ -213,6 +241,43 @@ function NextInSlot:ToggleBisItem(itemId, specKey, slotId)
 
     self:NotifyChange("bis", itemId)
     return isNow
+end
+
+function NextInSlot:GetPlannedSlot(specKey, slotId)
+    if not specKey or not slotId then return nil end
+    local _, pc = self:EnsureDB()
+    local bySpec = pc.planned[specKey]
+    return bySpec and bySpec[slotId] or nil
+end
+
+function NextInSlot:HasPlannedSlots(specKey)
+    if not specKey then return false end
+    local _, pc = self:EnsureDB()
+    local bySpec = pc.planned[specKey]
+    if type(bySpec) ~= "table" then return false end
+    for _ in pairs(bySpec) do
+        return true
+    end
+
+    return false
+end
+
+function NextInSlot:SetPlannedSlot(specKey, slotId, itemId)
+    if not specKey or not slotId then return end
+    local _, pc = self:EnsureDB()
+    if type(pc.planned[specKey]) ~= "table" then pc.planned[specKey] = {} end
+    pc.planned[specKey][slotId] = itemId or nil
+    self:NotifyChange("planned", slotId)
+end
+
+function NextInSlot:ClearPlannedSlots(specKey)
+    if not specKey then return end
+    local _, pc = self:EnsureDB()
+    if type(pc.planned[specKey]) == "table" then
+        wipe(pc.planned[specKey])
+    end
+
+    self:NotifyChange("planned", specKey)
 end
 
 function NextInSlot:AddChangeListener(callback)
@@ -422,6 +487,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
         SetupMinimapButton()
         if NextInSlot.DetectPlayerSpecs then NextInSlot:DetectPlayerSpecs() end
         if NextInSlot.InitTooltipHooks then NextInSlot:InitTooltipHooks() end
+        if NextInSlot.InitItemOverlays then NextInSlot:InitItemOverlays() end
         if NextInSlot.RegisterCompendiumTab then NextInSlot:RegisterCompendiumTab() end
         if NextInSlot.InitWhatsNew then NextInSlot:InitWhatsNew(true) end
     elseif event == "ITEM_DATA_LOAD_RESULT" then

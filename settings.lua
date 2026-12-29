@@ -168,6 +168,69 @@ function NextInSlot:GetSettingsWindow()
     win:AddRequirement(ttTags, ttEnabled)
 
     win:AddCategory({
+        label = "LID_CAT_GROUPLOOT",
+        key = "grouploot",
+        level = 1,
+        navIcon = "Interface\\Icons\\INV_Misc_Dice_01",
+        navSection = "LID_NAV_DISPLAY",
+    })
+
+    win:AddCheckbox({
+        label = "LID_OPT_ITEM_OVERLAYS",
+        tooltip = "LID_OPT_ITEM_OVERLAYS_TT",
+        added = "2026-12-29",
+        value = db.ITEM_OVERLAYS ~= false,
+        func = function(value)
+            db.ITEM_OVERLAYS = value
+            NextInSlot:NotifyChange("overlays", value)
+        end,
+    })
+
+    win:AddDropdown({
+        label = "LID_OPT_GROUPLOOT_DESIGN",
+        tooltip = "LID_OPT_GROUPLOOT_DESIGN_TT",
+        added = "2026-12-29",
+        value = db.GROUPLOOT_DESIGN or "default",
+        choices = {
+            {value = "default", label = "LID_GROUPLOOT_DESIGN_DEFAULT"},
+            {value = "modern", label = "LID_DESIGNMODERN"},
+            {value = "materialdark", label = "LID_DESIGNMATERIALDARK"},
+            {value = "materiallight", label = "LID_DESIGNMATERIALLIGHT"},
+        },
+        func = function(value)
+            db.GROUPLOOT_DESIGN = value
+            NextInSlot:NotifyChange("grouploot", value)
+        end,
+    })
+
+    win:AddCheckbox({
+        label = "LID_OPT_GROUPLOOT_VOTES",
+        tooltip = "LID_OPT_GROUPLOOT_VOTES_TT",
+        added = "2026-12-29",
+        value = db.GROUPLOOT_VOTES ~= false,
+        func = function(value)
+            db.GROUPLOOT_VOTES = value
+            NextInSlot:NotifyChange("grouploot", value)
+        end,
+    })
+
+    if win.AddActionRow then
+        win:AddActionRow({
+            buttons = {
+                {
+                    label = "LID_OPT_GROUPLOOT_TEST",
+                    tooltip = "LID_OPT_GROUPLOOT_TEST_TT",
+                    func = function()
+                        if NextInSlot.ToggleGroupLootPreview then
+                            NextInSlot:ToggleGroupLootPreview()
+                        end
+                    end,
+                },
+            },
+        })
+    end
+
+    win:AddCategory({
         label = "LID_CAT_WEIGHTS",
         key = "weights",
         level = 1,

@@ -203,6 +203,7 @@ local function CreateSpecMenuDropdown(view, parent)
                 NextInSlot:SetSelectedSpecKey(specKey)
                 ClosePopup()
                 view:Refresh()
+                view:ApplyModelPreview()
             end)
             item:Show()
         end
@@ -234,18 +235,21 @@ function NextInSlot:CreateBrowserView(parent, opts)
         levelMode = NextInSlot:GetSetting("FILTER_LEVEL_MODE", "ALL"),
         candidates = {},
         scrollOffset = 0,
-        plannedSlots = {},
         slotButtons = {},
         sourceChips = {},
         rows = {},
     }
 
-    function view:HasPlannedSlots()
-        for _ in pairs(self.plannedSlots) do
-            return true
-        end
+    function view:GetCurrentSpecKey()
+        return self.selectedSpec or NextInSlot:GetSelectedSpecKey()
+    end
 
-        return false
+    function view:GetPlannedItem(slotId)
+        return NextInSlot:GetPlannedSlot(self:GetCurrentSpecKey(), slotId)
+    end
+
+    function view:HasPlannedSlots()
+        return NextInSlot:HasPlannedSlots(self:GetCurrentSpecKey())
     end
 
     function view:UpdateResetButtons()
@@ -256,7 +260,7 @@ function NextInSlot:CreateBrowserView(parent, opts)
         end
 
         if self.resetSlotBtn then
-            self.resetSlotBtn:SetShown(self.plannedSlots[self.selectedSlot] ~= nil)
+            self.resetSlotBtn:SetShown(self:GetPlannedItem(self.selectedSlot) ~= nil)
         end
     end
 
@@ -267,8 +271,9 @@ function NextInSlot:CreateBrowserView(parent, opts)
         if m.Dress then pcall(m.Dress, m) end
         if m.SetFacing then pcall(m.SetFacing, m, m.rotation or 0) end
         if m.TryOn then
+            local specKey = self:GetCurrentSpecKey()
             for _, slot in ipairs(NextInSlot.SLOTS) do
-                local pid = self.plannedSlots[slot.id]
+                local pid = NextInSlot:GetPlannedSlot(specKey, slot.id)
                 if pid then
                     local info = NextInSlot:GetItemDisplayInfo(pid)
                     pcall(m.TryOn, m, info and info.link or ("item:" .. pid))
@@ -279,26 +284,18 @@ function NextInSlot:CreateBrowserView(parent, opts)
 
     function view:SetPlannedSlot(slotId, itemId)
         if not slotId then return end
+        local specKey = self:GetCurrentSpecKey()
         local eq = NextInSlot:GetEquippedSlotItem(slotId)
         if not itemId or (eq and eq.itemId == itemId) then
-            self.plannedSlots[slotId] = nil
+            NextInSlot:SetPlannedSlot(specKey, slotId, nil)
         else
-            self.plannedSlots[slotId] = itemId
+            NextInSlot:SetPlannedSlot(specKey, slotId, itemId)
         end
-
-        self:ApplyModelPreview()
-        self:UpdateResetButtons()
-        self:RefreshCharacterPanel()
-        self:RenderRows()
     end
 
     function view:ResetAllPlannedSlots()
-        wipe(self.plannedSlots)
         if self.model then self.model.rotation = 0 end
-        self:ApplyModelPreview()
-        self:UpdateResetButtons()
-        self:RefreshCharacterPanel()
-        self:RenderRows()
+        NextInSlot:ClearPlannedSlots(self:GetCurrentSpecKey())
     end
 
     function view:GetDesign()
@@ -444,7 +441,7 @@ function NextInSlot:CreateBrowserView(parent, opts)
         sb:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         sb:SetScript("OnClick", function(_, button)
             if button == "RightButton" then
-                if view.plannedSlots[slot.id] then
+                if view:GetPlannedItem(slot.id) then
                     view:SetPlannedSlot(slot.id, nil)
                 end
 
@@ -457,7 +454,7 @@ function NextInSlot:CreateBrowserView(parent, opts)
         end)
         sb:SetScript("OnEnter", function(sel)
             local eq = NextInSlot:GetEquippedSlotItem(slot.id)
-            local plannedId = view.plannedSlots[slot.id]
+            local plannedId = view:GetPlannedItem(slot.id)
             if plannedId and eq and eq.itemId == plannedId then
                 plannedId = nil
             end
@@ -846,7 +843,7 @@ function NextInSlot:CreateBrowserView(parent, opts)
             if IsShiftKeyDown and IsShiftKeyDown() and link and ChatEdit_InsertLink then
                 ChatEdit_InsertLink(link)
             else
-                local curPlanned = view.plannedSlots[view.selectedSlot]
+                local curPlanned = view:GetPlannedItem(view.selectedSlot)
                 if curPlanned == sel.entry.itemId then
                     view:SetPlannedSlot(view.selectedSlot, nil)
                 else
@@ -866,7 +863,7 @@ function NextInSlot:CreateBrowserView(parent, opts)
 
     function view:StyleRowBg(row, idx)
         local p = Theme:GetPalette(self:GetDesign())
-        local isPlanned = row.entry and self.plannedSlots[self.selectedSlot] == row.entry.itemId
+        local isPlanned = row.entry and self:GetPlannedItem(self.selectedSlot) == row.entry.itemId
         local c = isPlanned and p.rowHover or ((idx % 2 == 1) and p.rowA or p.rowB)
         if Theme:EnsureBackdrop(row) then
             row:SetBackdrop(Theme.BACKDROP_FLAT)
@@ -969,17 +966,24 @@ function NextInSlot:CreateBrowserView(parent, opts)
         charSub:SetText(specLine)
         charSub:SetTextColor(p.muted[1], p.muted[2], p.muted[3])
 
-        local selectedSpec = self.selectedSpec or NextInSlot:GetSelectedSpecKey()
+        local selectedSpec = self:GetCurrentSpecKey()
         for _, slot in ipairs(NextInSlot.SLOTS) do
             local sb = self.slotButtons[slot.id]
             local eq = NextInSlot:GetEquippedSlotItem(slot.id)
-            local plannedId = self.plannedSlots[slot.id]
+            local plannedId = NextInSlot:GetPlannedSlot(selectedSpec, slot.id)
             if plannedId and eq and eq.itemId == plannedId then
-                self.plannedSlots[slot.id] = nil
+                local _, pc = NextInSlot:EnsureDB()
+                if type(pc.planned[selectedSpec]) == "table" then
+                    pc.planned[selectedSpec][slot.id] = nil
+                end
+
                 plannedId = nil
             end
 
             local shownItem = plannedId and NextInSlot:GetItemDisplayInfo(plannedId) or eq
+            if plannedId and shownItem and not shownItem.hydrated then
+                NextInSlot:QueueHydrateItem(plannedId)
+            end
             sb.icon:SetTexture(shownItem and shownItem.icon or slot.icon)
             sb.selBorder:SetShown(slot.id == self.selectedSlot)
             if sb.selBorder.edges then
@@ -1201,13 +1205,20 @@ function NextInSlot:CreateBrowserView(parent, opts)
         self:RefreshList()
     end
 
-    root:SetScript("OnShow", function() view:Refresh() end)
+    root:SetScript("OnShow", function()
+        view:Refresh()
+        view:ApplyModelPreview()
+    end)
     listArea:SetScript("OnSizeChanged", function()
         if root:IsShown() then view:RenderRows() end
     end)
 
-    NextInSlot:AddChangeListener(function()
-        if root:IsShown() then view:Refresh() end
+    NextInSlot:AddChangeListener(function(reason)
+        if not root:IsShown() then return end
+        view:Refresh()
+        if reason == "planned" or reason == "hydrated" or reason == "equipment" or reason == "spec" then
+            view:ApplyModelPreview()
+        end
     end)
 
     Theme:RegisterListener(function()

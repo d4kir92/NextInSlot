@@ -57,5 +57,6 @@ scoring.lua
 theme.lua
 ui.lua
 tooltip.lua
+overlays.lua
 compendium.lua
 settings.lua
