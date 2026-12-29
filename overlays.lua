@@ -8,11 +8,17 @@ local VOTE_KEY = "nisGroupLootVotes"
 local MAX_GROUP_LOOT = 4
 
 local activeRolls = {}
+local recentVotesByItem = {}
 local chatPatterns = nil
 local previewFrame = nil
 local hookedFrames = {}
 
+local function IsSecret(val)
+    return issecretvalue and issecretvalue(val) or false
+end
+
 local function ExtractItemId(linkOrId)
+    if IsSecret(linkOrId) then return nil end
     if type(linkOrId) == "number" then return linkOrId end
     if type(linkOrId) == "string" then
         local id = tonumber(linkOrId:match("item:(%d+)"))
@@ -23,30 +29,68 @@ local function ExtractItemId(linkOrId)
     return nil
 end
 
+local function StripLootHistoryPrefix(str)
+    if type(str) ~= "string" then return str end
+    return str:gsub("^|HlootHistory:.-|h.-|h:?%s*", "")
+end
+
 local function EscapeLuaPattern(str)
     if type(str) ~= "string" or str == "" then return nil end
-    local escaped = str:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
-    escaped = escaped:gsub("%%%%%d+%$s", "(.+)")
-    escaped = escaped:gsub("%%%%s", "(.+)")
-    escaped = escaped:gsub("%%%%%d+%$d", "(%%d+)")
-    escaped = escaped:gsub("%%%%d", "(%%d+)")
-    return "^" .. escaped .. "$"
+    local clean = StripLootHistoryPrefix(str)
+    local parts = {}
+    local pos = 1
+    local len = #clean
+    while pos <= len do
+        local s = clean:find("%", pos, true)
+        if not s then
+            local lit = clean:sub(pos):gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+            table.insert(parts, lit)
+            break
+        end
+
+        if s > pos then
+            local lit = clean:sub(pos, s - 1):gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+            table.insert(parts, lit)
+        end
+
+        local tail = clean:sub(s)
+        local spec, nextIdx = tail:match("^%%%d+%$([sd])()")
+        if not spec then
+            spec, nextIdx = tail:match("^%%([sd])()")
+        end
+
+        if spec == "s" then
+            table.insert(parts, "(.+)")
+            pos = s + nextIdx - 1
+        elseif spec == "d" then
+            table.insert(parts, "%d+")
+            pos = s + nextIdx - 1
+        else
+            table.insert(parts, "%%")
+            pos = s + 1
+        end
+    end
+
+    return "^" .. table.concat(parts) .. "$"
 end
 
 local function BuildChatPatterns()
     if chatPatterns then return chatPatterns end
     chatPatterns = {}
     local defs = {
-        {global = "LOOT_ROLL_NEED", kind = "NEED", selfRoll = false},
         {global = "LOOT_ROLL_NEED_SELF", kind = "NEED", selfRoll = true},
-        {global = "LOOT_ROLL_GREED", kind = "GREED", selfRoll = false},
         {global = "LOOT_ROLL_GREED_SELF", kind = "GREED", selfRoll = true},
-        {global = "LOOT_ROLL_DISENCHANT", kind = "GREED", selfRoll = false},
         {global = "LOOT_ROLL_DISENCHANT_SELF", kind = "GREED", selfRoll = true},
-        {global = "LOOT_ROLL_PASSED", kind = "PASS", selfRoll = false},
+        {global = "LOOT_ROLL_TRANSMOG_SELF", kind = "GREED", selfRoll = true},
+        {global = "LOOT_ROLL_PASSED_SELF_AUTO", kind = "PASS", selfRoll = true},
         {global = "LOOT_ROLL_PASSED_SELF", kind = "PASS", selfRoll = true},
+        {global = "LOOT_ROLL_NEED", kind = "NEED", selfRoll = false},
+        {global = "LOOT_ROLL_GREED", kind = "GREED", selfRoll = false},
+        {global = "LOOT_ROLL_DISENCHANT", kind = "GREED", selfRoll = false},
+        {global = "LOOT_ROLL_TRANSMOG", kind = "GREED", selfRoll = false},
         {global = "LOOT_ROLL_PASSED_AUTO", kind = "PASS", selfRoll = false},
         {global = "LOOT_ROLL_PASSED_AUTO_FEMALE", kind = "PASS", selfRoll = false},
+        {global = "LOOT_ROLL_PASSED", kind = "PASS", selfRoll = false},
     }
     for _, def in ipairs(defs) do
         local gs = _G[def.global]
@@ -59,6 +103,67 @@ local function BuildChatPatterns()
     end
 
     return chatPatterns
+end
+
+local function MergeRecentVotes(rec)
+    if not rec or not rec.itemId then return end
+    local bucket = recentVotesByItem[rec.itemId]
+    if not bucket or type(bucket.votes) ~= "table" then return end
+    local now = GetTime and GetTime() or 0
+    if now > 0 and bucket.updatedAt and (now - bucket.updatedAt) > 15 then
+        recentVotesByItem[rec.itemId] = nil
+        return
+    end
+
+    for playerName, kind in pairs(bucket.votes) do
+        if not rec.votes[playerName] then
+            rec.votes[playerName] = kind
+        end
+    end
+end
+
+local function EnsureActiveRoll(rollID, link)
+    if not rollID then return nil end
+    local rec = activeRolls[rollID]
+    if not rec then
+        rec = {votes = {}, startedAt = GetTime and GetTime() or 0}
+        activeRolls[rollID] = rec
+    end
+
+    if not link and GetLootRollItemLink then
+        local okL, fetched = pcall(GetLootRollItemLink, rollID)
+        if okL and fetched and not IsSecret(fetched) then
+            link = fetched
+        end
+    end
+
+    if link and not IsSecret(link) then
+        if not rec.link then rec.link = link end
+        if not rec.itemId then
+            rec.itemId = ExtractItemId(link)
+            if rec.itemId then
+                MergeRecentVotes(rec)
+            end
+        end
+    end
+
+    return rec
+end
+
+local function PruneFinishedRolls()
+    local shown = {}
+    for i = 1, MAX_GROUP_LOOT do
+        local f = _G["GroupLootFrame" .. i]
+        if f and f:IsShown() and f.rollID then
+            shown[f.rollID] = true
+        end
+    end
+
+    for rollID in pairs(activeRolls) do
+        if not shown[rollID] then
+            activeRolls[rollID] = nil
+        end
+    end
 end
 
 local function EnsureItemOverlay(hostFrame, anchorTarget)
@@ -294,39 +399,42 @@ local function CreateVotePill(parent, anchorPoint, relPoint, offX, offY, minW)
     return pill
 end
 
-local function GetLootHistoryCounts(itemLink)
-    if not itemLink or not C_LootHistory or not C_LootHistory.GetAllEncounterInfos or not C_LootHistory.GetSortedDropsForEncounter then
+local function CountClassicLootHistoryItem(itemIdx, numPlayers)
+    local need, greed, pass, waiting = 0, 0, 0, 0
+    local waitingNames = {}
+    for p = 1, numPlayers do
+        local okP, name, _, rollType = pcall(C_LootHistory.GetPlayerInfo, itemIdx, p)
+        if okP then
+            if rollType == 1 then
+                need = need + 1
+            elseif rollType == 2 or rollType == 3 then
+                greed = greed + 1
+            elseif rollType == 0 then
+                pass = pass + 1
+            else
+                waiting = waiting + 1
+                if name and not IsSecret(name) then table.insert(waitingNames, name) end
+            end
+        end
+    end
+
+    return {need = need, greed = greed, pass = pass, waiting = waiting, waitingNames = waitingNames}
+end
+
+local function GetClassicLootHistoryCounts(rollID, itemLink, targetId)
+    if not C_LootHistory.GetNumItems or not C_LootHistory.GetItem or not C_LootHistory.GetPlayerInfo then
         return nil
     end
 
-    local okE, encs = pcall(C_LootHistory.GetAllEncounterInfos)
-    if not okE or type(encs) ~= "table" then return nil end
-    local targetId = ExtractItemId(itemLink)
-    for i = #encs, 1, -1 do
-        local enc = encs[i]
-        if enc and enc.lootListID then
-            local okD, drops = pcall(C_LootHistory.GetSortedDropsForEncounter, enc.lootListID)
-            if okD and type(drops) == "table" then
-                for _, drop in ipairs(drops) do
-                    if drop and not drop.winner and drop.itemHyperlink and (drop.itemHyperlink == itemLink or (targetId and ExtractItemId(drop.itemHyperlink) == targetId)) then
-                        local need, greed, pass, waiting = 0, 0, 0, 0
-                        local waitingNames = {}
-                        for _, ri in ipairs(drop.rollInfos or {}) do
-                            if ri.state == 0 or ri.state == 1 then
-                                need = need + 1
-                            elseif ri.state == 2 or ri.state == 3 then
-                                greed = greed + 1
-                            elseif ri.state == 5 then
-                                pass = pass + 1
-                            elseif ri.state == 4 then
-                                waiting = waiting + 1
-                                if ri.playerName then table.insert(waitingNames, ri.playerName) end
-                            end
-                        end
-
-                        return {need = need, greed = greed, pass = pass, waiting = waiting, waitingNames = waitingNames}
-                    end
-                end
+    local okN, numItems = pcall(C_LootHistory.GetNumItems)
+    if not okN or type(numItems) ~= "number" or numItems <= 0 then return nil end
+    for i = numItems, 1, -1 do
+        local okI, rID, link, numPlayers, isDone = pcall(C_LootHistory.GetItem, i)
+        if okI and (numPlayers or 0) > 0 then
+            local matchRoll = rollID and rID == rollID
+            local matchItem = not isDone and link and not IsSecret(link) and (link == itemLink or (targetId and ExtractItemId(link) == targetId))
+            if matchRoll or matchItem then
+                return CountClassicLootHistoryItem(i, numPlayers)
             end
         end
     end
@@ -334,8 +442,76 @@ local function GetLootHistoryCounts(itemLink)
     return nil
 end
 
+local function CountRetailLootHistoryDrop(encId, drop)
+    local rollInfos = drop.rollInfos
+    if (not rollInfos or #rollInfos == 0) and drop.lootListID and C_LootHistory.GetSortedInfoForDrop then
+        local okInfo, dropInfo = pcall(C_LootHistory.GetSortedInfoForDrop, encId, drop.lootListID)
+        if okInfo and type(dropInfo) == "table" and type(dropInfo.rollInfos) == "table" then
+            rollInfos = dropInfo.rollInfos
+        end
+    end
+
+    if type(rollInfos) ~= "table" or #rollInfos == 0 then return nil end
+    local need, greed, pass, waiting = 0, 0, 0, 0
+    local waitingNames = {}
+    for _, ri in ipairs(rollInfos) do
+        if ri.state == 0 or ri.state == 1 then
+            need = need + 1
+        elseif ri.state == 2 or ri.state == 3 then
+            greed = greed + 1
+        elseif ri.state == 5 then
+            pass = pass + 1
+        elseif ri.state == 4 then
+            waiting = waiting + 1
+            if ri.playerName and not IsSecret(ri.playerName) then table.insert(waitingNames, ri.playerName) end
+        end
+    end
+
+    return {need = need, greed = greed, pass = pass, waiting = waiting, waitingNames = waitingNames}
+end
+
+local function FindRetailDropCounts(encId, itemLink, targetId)
+    local okD, drops = pcall(C_LootHistory.GetSortedDropsForEncounter, encId)
+    if not okD or type(drops) ~= "table" then return nil end
+    for _, drop in ipairs(drops) do
+        if drop and not drop.winner and drop.itemHyperlink and not IsSecret(drop.itemHyperlink) and (drop.itemHyperlink == itemLink or (targetId and ExtractItemId(drop.itemHyperlink) == targetId)) then
+            local res = CountRetailLootHistoryDrop(encId, drop)
+            if res then return res end
+        end
+    end
+
+    return nil
+end
+
+local function GetRetailLootHistoryCounts(itemLink, targetId)
+    if not itemLink or not C_LootHistory.GetAllEncounterInfos or not C_LootHistory.GetSortedDropsForEncounter then
+        return nil
+    end
+
+    local okE, encs = pcall(C_LootHistory.GetAllEncounterInfos)
+    if not okE or type(encs) ~= "table" then return nil end
+    for i = #encs, 1, -1 do
+        local enc = encs[i]
+        local encId = enc and (enc.encounterID or enc.lootListID) or nil
+        if encId then
+            local res = FindRetailDropCounts(encId, itemLink, targetId)
+            if res then return res end
+        end
+    end
+
+    return nil
+end
+
+local function GetLootHistoryCounts(rollID, itemLink)
+    if not C_LootHistory then return nil end
+    local targetId = ExtractItemId(itemLink)
+    local classicRes = GetClassicLootHistoryCounts(rollID, itemLink, targetId)
+    if classicRes then return classicRes end
+    return GetRetailLootHistoryCounts(itemLink, targetId)
+end
+
 local function GetRollVoteCounts(rollID, itemLink)
-    local fromHist = GetLootHistoryCounts(itemLink)
+    local fromHist = GetLootHistoryCounts(rollID, itemLink)
     if fromHist then return fromHist end
     local rec = rollID and activeRolls[rollID] or nil
     local need, greed, pass = 0, 0, 0
@@ -538,8 +714,8 @@ local function RefreshGroupLootFrame(frame)
         if ok and q then quality = q end
     end
 
-    if rollID and link and not activeRolls[rollID] then
-        activeRolls[rollID] = {link = link, itemId = ExtractItemId(link), votes = {}}
+    if rollID then
+        EnsureActiveRoll(rollID, link)
     end
 
     ApplyGroupLootSkin(frame, quality)
@@ -672,34 +848,76 @@ function NextInSlot:ToggleGroupLootPreview()
     RefreshPreviewFrame()
 end
 
-local function OnLootChatMessage(msg)
-    if type(msg) ~= "string" or msg == "" then return end
-    local hasRoll = false
-    for _ in pairs(activeRolls) do
-        hasRoll = true
-        break
+local function RefreshGroupLootFramesForRoll(rollID)
+    for i = 1, MAX_GROUP_LOOT do
+        local f = _G["GroupLootFrame" .. i]
+        if f and f:IsShown() and f.rollID == rollID then
+            RefreshGroupLootFrame(f)
+        end
+    end
+end
+
+local function RecordLootVote(itemId, itemStr, playerName, kind)
+    local now = GetTime and GetTime() or 0
+    local bucket = recentVotesByItem[itemId]
+    if not bucket or (now > 0 and bucket.updatedAt and (now - bucket.updatedAt) > 15) then
+        bucket = {updatedAt = now, votes = {}}
+        recentVotesByItem[itemId] = bucket
+    else
+        bucket.updatedAt = now
     end
 
-    if not hasRoll then return end
+    bucket.votes[playerName] = kind
+
+    for i = 1, MAX_GROUP_LOOT do
+        local f = _G["GroupLootFrame" .. i]
+        if f and f:IsShown() and f.rollID then
+            EnsureActiveRoll(f.rollID)
+        end
+    end
+
+    for rollID, rec in pairs(activeRolls) do
+        if not rec.itemId then
+            EnsureActiveRoll(rollID, rec.link)
+        end
+
+        if rec.itemId == itemId or (itemStr and rec.link == itemStr) then
+            rec.votes[playerName] = kind
+            RefreshGroupLootFramesForRoll(rollID)
+        end
+    end
+end
+
+local function OnLootChatMessage(msg)
+    if type(msg) ~= "string" or msg == "" or IsSecret(msg) then return end
+    local cleanMsg = StripLootHistoryPrefix(msg)
     local pats = BuildChatPatterns()
     for _, def in ipairs(pats) do
-        local c1, c2 = msg:match(def.pat)
+        local c1, c2 = cleanMsg:match(def.pat)
         if c1 then
-            local playerName = def.selfRoll and (UnitName and UnitName("player") or "You") or c1
-            local itemStr = def.selfRoll and c1 or c2
-            local itemId = ExtractItemId(itemStr)
-            if itemId then
-                for rollID, rec in pairs(activeRolls) do
-                    if rec.itemId == itemId or (itemStr and rec.link == itemStr) then
-                        rec.votes[playerName] = def.kind
-                        for i = 1, MAX_GROUP_LOOT do
-                            local f = _G["GroupLootFrame" .. i]
-                            if f and f:IsShown() and f.rollID == rollID then
-                                RefreshGroupLootFrame(f)
-                            end
-                        end
+            local playerName, itemStr, itemId
+            if def.selfRoll then
+                playerName = UnitName and UnitName("player") or "You"
+                itemStr = c1
+                itemId = ExtractItemId(itemStr)
+            else
+                local id2 = ExtractItemId(c2)
+                if id2 then
+                    playerName = c1
+                    itemStr = c2
+                    itemId = id2
+                else
+                    local id1 = ExtractItemId(c1)
+                    if id1 then
+                        playerName = c2
+                        itemStr = c1
+                        itemId = id1
                     end
                 end
+            end
+
+            if itemId and playerName and playerName ~= "" then
+                RecordLootVote(itemId, itemStr, playerName, def.kind)
             end
 
             return
@@ -758,6 +976,10 @@ function NextInSlot:InitItemOverlays()
         "CANCEL_LOOT_ROLL",
         "LOOT_ROLLS_COMPLETE",
         "CHAT_MSG_LOOT",
+        "LOOT_HISTORY_ROLL_CHANGED",
+        "LOOT_HISTORY_FULL_UPDATE",
+        "LOOT_HISTORY_ROLL_COMPLETE",
+        "LOOT_HISTORY_AUTO_SHOW",
         "LOOT_HISTORY_UPDATE_DROP",
         "LOOT_HISTORY_UPDATE_ENCOUNTER",
         "GROUP_ROSTER_UPDATE",
@@ -777,9 +999,9 @@ function NextInSlot:InitItemOverlays()
 
     ovEvents:SetScript("OnEvent", function(_, event, arg1)
         if event == "START_LOOT_ROLL" then
-            local link = arg1 and GetLootRollItemLink and GetLootRollItemLink(arg1) or nil
             if arg1 then
-                activeRolls[arg1] = {link = link, itemId = ExtractItemId(link), votes = {}}
+                local link = GetLootRollItemLink and GetLootRollItemLink(arg1) or nil
+                EnsureActiveRoll(arg1, link)
             end
 
             HookGroupLootFrames()
@@ -787,10 +1009,10 @@ function NextInSlot:InitItemOverlays()
         elseif event == "CANCEL_LOOT_ROLL" then
             if arg1 then activeRolls[arg1] = nil end
         elseif event == "LOOT_ROLLS_COMPLETE" then
-            wipe(activeRolls)
+            PruneFinishedRolls()
         elseif event == "CHAT_MSG_LOOT" then
             OnLootChatMessage(arg1)
-        elseif event == "LOOT_HISTORY_UPDATE_DROP" or event == "LOOT_HISTORY_UPDATE_ENCOUNTER" or event == "GROUP_ROSTER_UPDATE" then
+        elseif event == "LOOT_HISTORY_ROLL_CHANGED" or event == "LOOT_HISTORY_FULL_UPDATE" or event == "LOOT_HISTORY_ROLL_COMPLETE" or event == "LOOT_HISTORY_AUTO_SHOW" or event == "LOOT_HISTORY_UPDATE_DROP" or event == "LOOT_HISTORY_UPDATE_ENCOUNTER" or event == "GROUP_ROSTER_UPDATE" then
             RefreshAllGroupLootFrames()
         elseif event == "BAG_UPDATE_DELAYED" then
             RefreshBagOverlays()
