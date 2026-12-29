@@ -47,7 +47,7 @@ local function CreateStyledButton(parent, width, height, text)
         Theme:ApplyButton(sel, sel.isActive, sel.designOverride, true)
         if sel.tooltipText then
             GameTooltip:SetOwner(sel, "ANCHOR_TOP")
-            GameTooltip:SetText(sel.tooltipText, 1, 1, 1, true)
+            GameTooltip:SetText(sel.tooltipText, 1, 1, 1, 1, true)
             GameTooltip:Show()
         end
     end)
