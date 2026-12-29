@@ -60,7 +60,7 @@ for _, slot in ipairs(NextInSlot.SLOTS) do
 end
 
 NextInSlot.SOURCE_TYPES = {
-    {key = "dungeon", label = "LID_SRC_DUNGEON", tag = "DGN", color = {0.38, 0.76, 0.98}},
+    {key = "dungeon", label = "LID_SRC_DUNGEON", tag = "DNG", color = {0.38, 0.76, 0.98}},
     {key = "raid", label = "LID_SRC_RAID", tag = "RAID", color = {0.82, 0.56, 0.98}},
     {key = "quest", label = "LID_SRC_QUEST", tag = "QST", color = {0.98, 0.82, 0.25}},
     {key = "world", label = "LID_SRC_WORLD", tag = "WLD", color = {0.65, 0.84, 0.92}},
@@ -227,6 +227,35 @@ function NextInSlot:NotifyChange(reason, payload)
     end
 end
 
+function NextInSlot:GetItemOwnershipLocation(itemId)
+    if not itemId then return nil end
+    local numSlotsFn = C_Container and C_Container.GetContainerNumSlots or GetContainerNumSlots
+    local itemIdFn = C_Container and C_Container.GetContainerItemID or GetContainerItemID
+    if numSlotsFn and itemIdFn then
+        local maxBag = NUM_BAG_SLOTS or 4
+        for bag = 0, maxBag do
+            local okN, slots = pcall(numSlotsFn, bag)
+            if okN and type(slots) == "number" and slots > 0 then
+                for s = 1, slots do
+                    local okI, cid = pcall(itemIdFn, bag, s)
+                    if okI and cid == itemId then return "BAGS" end
+                end
+            end
+        end
+    end
+
+    local countFn = C_Item and C_Item.GetItemCount or GetItemCount
+    if countFn then
+        local okAll, withBank = pcall(countFn, itemId, true)
+        local okBag, withoutBank = pcall(countFn, itemId, false)
+        if okAll and okBag and type(withBank) == "number" and type(withoutBank) == "number" and withBank > withoutBank then
+            return "BANK"
+        end
+    end
+
+    return nil
+end
+
 function NextInSlot:GetItemDisplayInfo(itemId)
     local data = self:GetFlavorData()
     local rec = data.items[itemId]
@@ -276,11 +305,12 @@ local hydrateQueued = {}
 local hydrateTimerPending = false
 
 function NextInSlot:QueueHydrateItem(itemId)
-    if not itemId or hydrateQueued[itemId] then return end
-    if not C_Item or not C_Item.RequestLoadItemDataByID then return end
+    if not itemId or hydrateQueued[itemId] then return false end
+    if not C_Item or not C_Item.RequestLoadItemDataByID then return false end
     hydrateQueued[itemId] = true
     self.PendingHydrate[itemId] = true
     pcall(C_Item.RequestLoadItemDataByID, itemId)
+    return true
 end
 
 local function OnItemDataLoaded(itemId, success)
@@ -288,6 +318,7 @@ local function OnItemDataLoaded(itemId, success)
     NextInSlot.PendingHydrate[itemId] = nil
     if not success then return end
     if NextInSlot.RefreshLiveItemStats then NextInSlot:RefreshLiveItemStats(itemId) end
+    if NextInSlot.InvalidateScoreCache then NextInSlot:InvalidateScoreCache() end
     if not hydrateTimerPending and C_Timer and C_Timer.After then
         hydrateTimerPending = true
         C_Timer.After(0.2, function()
@@ -363,6 +394,8 @@ eventFrame:RegisterEvent("PLAYER_LOGIN")
 eventFrame:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 eventFrame:RegisterEvent("PLAYER_LEVEL_UP")
 eventFrame:RegisterEvent("ITEM_DATA_LOAD_RESULT")
+pcall(eventFrame.RegisterEvent, eventFrame, "BAG_UPDATE_DELAYED")
+pcall(eventFrame.RegisterEvent, eventFrame, "BANKFRAME_OPENED")
 pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_TALENT_UPDATE")
 pcall(eventFrame.RegisterEvent, eventFrame, "ACTIVE_TALENT_GROUP_CHANGED")
 pcall(eventFrame.RegisterEvent, eventFrame, "ACTIVE_PLAYER_SPECIALIZATION_CHANGED")
@@ -396,6 +429,8 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
     elseif event == "PLAYER_EQUIPMENT_CHANGED" then
         if NextInSlot.InvalidateScoreCache then NextInSlot:InvalidateScoreCache() end
         NextInSlot:NotifyChange("equipment", arg1)
+    elseif event == "BAG_UPDATE_DELAYED" or event == "BANKFRAME_OPENED" then
+        NextInSlot:NotifyChange("bags", event)
     elseif event == "PLAYER_LEVEL_UP" then
         NextInSlot:NotifyChange("level", arg1)
     else

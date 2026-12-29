@@ -234,10 +234,72 @@ function NextInSlot:CreateBrowserView(parent, opts)
         levelMode = NextInSlot:GetSetting("FILTER_LEVEL_MODE", "ALL"),
         candidates = {},
         scrollOffset = 0,
+        plannedSlots = {},
         slotButtons = {},
         sourceChips = {},
         rows = {},
     }
+
+    function view:HasPlannedSlots()
+        for _ in pairs(self.plannedSlots) do
+            return true
+        end
+
+        return false
+    end
+
+    function view:UpdateResetButtons()
+        local hasPlanned = self:HasPlannedSlots()
+        local rotated = self.model and math.abs(self.model.rotation or 0) > 0.05
+        if self.resetModelBtn then
+            self.resetModelBtn:SetShown(hasPlanned or rotated)
+        end
+
+        if self.resetSlotBtn then
+            self.resetSlotBtn:SetShown(self.plannedSlots[self.selectedSlot] ~= nil)
+        end
+    end
+
+    function view:ApplyModelPreview()
+        local m = self.model
+        if not m then return end
+        if m.SetUnit then pcall(m.SetUnit, m, "player") end
+        if m.Dress then pcall(m.Dress, m) end
+        if m.SetFacing then pcall(m.SetFacing, m, m.rotation or 0) end
+        if m.TryOn then
+            for _, slot in ipairs(NextInSlot.SLOTS) do
+                local pid = self.plannedSlots[slot.id]
+                if pid then
+                    local info = NextInSlot:GetItemDisplayInfo(pid)
+                    pcall(m.TryOn, m, info and info.link or ("item:" .. pid))
+                end
+            end
+        end
+    end
+
+    function view:SetPlannedSlot(slotId, itemId)
+        if not slotId then return end
+        local eq = NextInSlot:GetEquippedSlotItem(slotId)
+        if not itemId or (eq and eq.itemId == itemId) then
+            self.plannedSlots[slotId] = nil
+        else
+            self.plannedSlots[slotId] = itemId
+        end
+
+        self:ApplyModelPreview()
+        self:UpdateResetButtons()
+        self:RefreshCharacterPanel()
+        self:RenderRows()
+    end
+
+    function view:ResetAllPlannedSlots()
+        wipe(self.plannedSlots)
+        if self.model then self.model.rotation = 0 end
+        self:ApplyModelPreview()
+        self:UpdateResetButtons()
+        self:RefreshCharacterPanel()
+        self:RenderRows()
+    end
 
     function view:GetDesign()
         if type(self.getDesign) == "function" then return self.getDesign() end
@@ -275,16 +337,18 @@ function NextInSlot:CreateBrowserView(parent, opts)
     if model then
         model:SetPoint("TOPLEFT", modelHolder, "TOPLEFT", 2, -2)
         model:SetPoint("BOTTOMRIGHT", modelHolder, "BOTTOMRIGHT", -2, 2)
+        model:HookScript("OnShow", function() view:ApplyModelPreview() end)
+        model:HookScript("OnMouseUp", function() view:UpdateResetButtons() end)
     end
 
     view.model = model
 
-    local resetModelBtn = CreateStyledButton(modelHolder, 56, 18, NextInSlot:Trans("LID_RESET"))
+    local resetModelBtn = CreateStyledButton(leftPane, 58, 20, NextInSlot:Trans("LID_RESET"))
     resetModelBtn:SetPoint("BOTTOMRIGHT", modelHolder, "BOTTOMRIGHT", -4, 4)
+    resetModelBtn:SetFrameLevel((model and model:GetFrameLevel() or modelHolder:GetFrameLevel()) + 15)
     resetModelBtn:Hide()
     resetModelBtn:SetScript("OnClick", function()
-        if view.model and view.model.Dress then pcall(view.model.Dress, view.model) end
-        resetModelBtn:Hide()
+        view:ResetAllPlannedSlots()
     end)
     view.resetModelBtn = resetModelBtn
 
@@ -356,23 +420,67 @@ function NextInSlot:CreateBrowserView(parent, opts)
         ilvlText:SetPoint("BOTTOMLEFT", sb, "BOTTOMLEFT", 2, 1)
         sb.ilvlText = ilvlText
 
+        local srcBadge = CreateFrame("Frame", nil, sb)
+        srcBadge:SetHeight(12)
+        srcBadge:SetPoint("TOPLEFT", sb, "TOPLEFT", 1, -1)
+        srcBadge:SetPoint("TOPRIGHT", sb, "TOPRIGHT", -1, -1)
+        srcBadge:SetFrameLevel(sb:GetFrameLevel() + 2)
+        local srcBg = srcBadge:CreateTexture(nil, "BACKGROUND")
+        srcBg:SetAllPoints(srcBadge)
+        srcBg:SetTexture("Interface\\Buttons\\WHITE8X8")
+        srcBg:SetVertexColor(0.04, 0.04, 0.06, 0.88)
+        local srcText = srcBadge:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        srcText:SetPoint("CENTER", srcBadge, "CENTER", 0, 0)
+        if srcText.SetFont then
+            local fPath, _, fFlags = srcText:GetFont()
+            if fPath then pcall(srcText.SetFont, srcText, fPath, 8, fFlags or "OUTLINE") end
+        end
+
+        srcBadge.text = srcText
+        srcBadge:Hide()
+        sb.srcBadge = srcBadge
+
         sb.slotId = slot.id
-        sb:SetScript("OnClick", function()
+        sb:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        sb:SetScript("OnClick", function(_, button)
+            if button == "RightButton" then
+                if view.plannedSlots[slot.id] then
+                    view:SetPlannedSlot(slot.id, nil)
+                end
+
+                return
+            end
+
             view.selectedSlot = slot.id
             view.scrollOffset = 0
             view:Refresh()
         end)
         sb:SetScript("OnEnter", function(sel)
             local eq = NextInSlot:GetEquippedSlotItem(slot.id)
+            local plannedId = view.plannedSlots[slot.id]
+            if plannedId and eq and eq.itemId == plannedId then
+                plannedId = nil
+            end
+
             local specKey = view.selectedSpec or NextInSlot:GetSelectedSpecKey()
             local bisId = NextInSlot:GetBisItem(specKey, slot.id)
             local extras = {}
+            if plannedId then
+                local own = NextInSlot:GetItemOwnershipLocation(plannedId)
+                local statusTxt = own or NextInSlot:FormatSourceText(NextInSlot:GetPrimarySource(plannedId))
+                table.insert(extras, {NextInSlot:Trans("LID_PREVIEW_ACTIVE") .. ": " .. statusTxt, 0.18, 0.85, 0.75})
+                table.insert(extras, {NextInSlot:Trans("LID_PREVIEW_RESET_HINT"), 0.72, 0.74, 0.78})
+            end
+
             if bisId then
                 local bInfo = NextInSlot:GetItemDisplayInfo(bisId)
                 table.insert(extras, {NextInSlot:Trans("LID_BIS_TARGET") .. ": " .. bInfo.name, 0.98, 0.78, 0.18})
             end
 
-            if eq and (eq.link or eq.itemId) then
+            if plannedId then
+                local pInfo = NextInSlot:GetItemDisplayInfo(plannedId)
+                ShowItemTooltip(sel, plannedId, pInfo and pInfo.link, extras)
+            elseif eq and (eq.link or eq.itemId) then
                 ShowItemTooltip(sel, eq.itemId, eq.link, extras)
             else
                 GameTooltip:SetOwner(sel, "ANCHOR_RIGHT")
@@ -403,6 +511,14 @@ function NextInSlot:CreateBrowserView(parent, opts)
     local slotTitle = topBar:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     slotTitle:SetPoint("TOPLEFT", topBar, "TOPLEFT", 2, 0)
     view.slotTitle = slotTitle
+
+    local resetSlotBtn = CreateStyledButton(topBar, 76, 18, NextInSlot:Trans("LID_RESET_SLOT"))
+    resetSlotBtn:SetPoint("LEFT", slotTitle, "RIGHT", 10, 0)
+    resetSlotBtn:Hide()
+    resetSlotBtn:SetScript("OnClick", function()
+        view:SetPlannedSlot(view.selectedSlot, nil)
+    end)
+    view.resetSlotBtn = resetSlotBtn
 
     local eqText = topBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     eqText:SetPoint("TOPLEFT", slotTitle, "BOTTOMLEFT", 0, -3)
@@ -729,9 +845,13 @@ function NextInSlot:CreateBrowserView(parent, opts)
             local link = sel.entry.info.link
             if IsShiftKeyDown and IsShiftKeyDown() and link and ChatEdit_InsertLink then
                 ChatEdit_InsertLink(link)
-            elseif IsControlKeyDown and IsControlKeyDown() and view.model and view.model.TryOn then
-                pcall(view.model.TryOn, view.model, link or ("item:" .. sel.entry.itemId))
-                view.resetModelBtn:Show()
+            else
+                local curPlanned = view.plannedSlots[view.selectedSlot]
+                if curPlanned == sel.entry.itemId then
+                    view:SetPlannedSlot(view.selectedSlot, nil)
+                else
+                    view:SetPlannedSlot(view.selectedSlot, sel.entry.itemId)
+                end
             end
         end)
 
@@ -746,11 +866,16 @@ function NextInSlot:CreateBrowserView(parent, opts)
 
     function view:StyleRowBg(row, idx)
         local p = Theme:GetPalette(self:GetDesign())
-        local c = (idx % 2 == 1) and p.rowA or p.rowB
+        local isPlanned = row.entry and self.plannedSlots[self.selectedSlot] == row.entry.itemId
+        local c = isPlanned and p.rowHover or ((idx % 2 == 1) and p.rowA or p.rowB)
         if Theme:EnsureBackdrop(row) then
             row:SetBackdrop(Theme.BACKDROP_FLAT)
             row:SetBackdropColor(c[1], c[2], c[3], c[4])
-            row:SetBackdropBorderColor(0, 0, 0, 0)
+            if isPlanned then
+                row:SetBackdropBorderColor(p.accent[1], p.accent[2], p.accent[3], 0.85)
+            else
+                row:SetBackdropBorderColor(0, 0, 0, 0)
+            end
         end
     end
 
@@ -792,6 +917,8 @@ function NextInSlot:CreateBrowserView(parent, opts)
         Theme:ApplyButton(levelBtn, self.levelMode ~= "ALL", design)
         resetModelBtn.designOverride = design
         Theme:ApplyButton(resetModelBtn, false, design)
+        resetSlotBtn.designOverride = design
+        Theme:ApplyButton(resetSlotBtn, false, design)
 
         local anySrc = false
         for _, v in pairs(self.sourceFilters) do
@@ -846,7 +973,14 @@ function NextInSlot:CreateBrowserView(parent, opts)
         for _, slot in ipairs(NextInSlot.SLOTS) do
             local sb = self.slotButtons[slot.id]
             local eq = NextInSlot:GetEquippedSlotItem(slot.id)
-            sb.icon:SetTexture(eq and eq.icon or slot.icon)
+            local plannedId = self.plannedSlots[slot.id]
+            if plannedId and eq and eq.itemId == plannedId then
+                self.plannedSlots[slot.id] = nil
+                plannedId = nil
+            end
+
+            local shownItem = plannedId and NextInSlot:GetItemDisplayInfo(plannedId) or eq
+            sb.icon:SetTexture(shownItem and shownItem.icon or slot.icon)
             sb.selBorder:SetShown(slot.id == self.selectedSlot)
             if sb.selBorder.edges then
                 for _, edge in ipairs(sb.selBorder.edges) do
@@ -858,7 +992,7 @@ function NextInSlot:CreateBrowserView(parent, opts)
                 sb.selBorder.glow:SetVertexColor(p.accent[1], p.accent[2], p.accent[3], 0.55)
             end
 
-            local qc = eq and NextInSlot.QUALITY_COLORS[eq.quality] or nil
+            local qc = shownItem and NextInSlot.QUALITY_COLORS[shownItem.quality] or nil
             if Theme:EnsureBackdrop(sb) then
                 sb:SetBackdrop(Theme.BACKDROP_FLAT)
                 sb:SetBackdropColor(p.inset[1], p.inset[2], p.inset[3], 1)
@@ -874,7 +1008,7 @@ function NextInSlot:CreateBrowserView(parent, opts)
             local bisId = NextInSlot:GetBisItem(selectedSpec, slot.id)
             if bisId then
                 sb.bisIcon:Show()
-                if eq and eq.itemId == bisId then
+                if shownItem and shownItem.itemId == bisId then
                     sb.bisIcon:SetDesaturated(false)
                     sb.bisIcon:SetAlpha(1)
                 else
@@ -888,8 +1022,39 @@ function NextInSlot:CreateBrowserView(parent, opts)
             local hasUpg = NextInSlot:SlotHasUpgrade(slot.id, selectedSpec)
             sb.upgBadge:SetVertexColor(p.upgrade[1], p.upgrade[2], p.upgrade[3], 1)
             sb.upgBadge:SetShown(hasUpg)
-            sb.ilvlText:SetText(eq and eq.ilvl and eq.ilvl > 0 and tostring(eq.ilvl) or "")
+            sb.ilvlText:SetText(shownItem and shownItem.ilvl and shownItem.ilvl > 0 and tostring(shownItem.ilvl) or "")
+
+            if plannedId then
+                local own = NextInSlot:GetItemOwnershipLocation(plannedId)
+                local tag, col
+                if own == "BAGS" then
+                    tag = "BAGS"
+                    col = {0.18, 0.85, 0.75}
+                elseif own == "BANK" then
+                    tag = "BANK"
+                    col = {0.45, 0.74, 1.00}
+                else
+                    local src = NextInSlot:GetPrimarySource(plannedId)
+                    local srcDef = src and NextInSlot.SOURCE_BY_KEY[src.t] or nil
+                    if srcDef then
+                        tag = srcDef.tag
+                        col = srcDef.color
+                    end
+                end
+
+                if tag then
+                    sb.srcBadge.text:SetText(tag)
+                    sb.srcBadge.text:SetTextColor(col[1], col[2], col[3], 1)
+                    sb.srcBadge:Show()
+                else
+                    sb.srcBadge:Hide()
+                end
+            else
+                sb.srcBadge:Hide()
+            end
         end
+
+        self:UpdateResetButtons()
     end
 
     function view:RefreshLabels()
@@ -899,6 +1064,7 @@ function NextInSlot:CreateBrowserView(parent, opts)
         usableToggle.label:SetText(NextInSlot:Trans("LID_FILTER_USABLE"))
         levelBtn.label:SetText(NextInSlot:Trans(LEVEL_MODE_LABELS[self.levelMode] or "LID_LVL_ALL"))
         resetModelBtn.label:SetText(NextInSlot:Trans("LID_RESET"))
+        resetSlotBtn.label:SetText(NextInSlot:Trans("LID_RESET_SLOT"))
         hdrItem:SetText(NextInSlot:Trans("LID_COL_ITEM"))
         hdrActions:SetText(NextInSlot:Trans("LID_COL_MARKS"))
         emptyText:SetText(NextInSlot:Trans("LID_NO_ITEMS"))

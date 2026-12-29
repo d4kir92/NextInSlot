@@ -457,6 +457,10 @@ local function EvaluateCandidate(slot, itemId, rec, ctx)
     if ctx.favBisOnly and not isFav and not isBis then return nil end
 
     local info = NextInSlot:GetItemDisplayInfo(itemId)
+    if not info.hydrated and ctx.hydrateBudget < 80 and NextInSlot:QueueHydrateItem(itemId) then
+        ctx.hydrateBudget = ctx.hydrateBudget + 1
+    end
+
     local primarySrc = NextInSlot:GetPrimarySource(itemId)
     local srcText = NextInSlot:FormatSourceText(primarySrc)
     if ctx.search ~= "" and strlower(info.name):find(ctx.search, 1, true) == nil and strlower(srcText):find(ctx.search, 1, true) == nil then
@@ -465,11 +469,6 @@ local function EvaluateCandidate(slot, itemId, rec, ctx)
 
     local cmp = NextInSlot:CompareItemToEquipped(info.link or itemId, ctx.slotId, ctx.specKey)
     if ctx.upgradesOnly and not cmp.isUpgrade and not isBis and not isFav then return nil end
-
-    if rec.lv and not info.hydrated and ctx.hydrateBudget < 40 then
-        ctx.hydrateBudget = ctx.hydrateBudget + 1
-        NextInSlot:QueueHydrateItem(itemId)
-    end
 
     local secondCmp = ctx.dualSpec and NextInSlot:CompareItemToEquipped(info.link or itemId, ctx.slotId, ctx.dualSpec) or nil
     return {
