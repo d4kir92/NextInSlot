@@ -1,0 +1,61 @@
+## Interface: 16001
+
+## Version: 0.1.0
+## Title: NextInSlot by |cff55d2ffD4KiR |T132115:16:16:0:0|t
+## Notes: Character gear upgrade browser and BiS tracker with spec and dual-spec stat-weight percentages
+## Notes-deDE: Charakter-Ausrüstungs-Upgrade-Browser und BiS-Tracker mit Spec- und Dual-Spec-Statgewicht-Prozenten
+## Notes-esES: Explorador de mejoras de equipo y rastreador BiS con porcentajes de pesos de estadísticas por especialización y doble especialización
+## Notes-esMX: Explorador de mejoras de equipo y rastreador BiS con porcentajes de pesos de estadísticas por especialización y doble especialización
+## Notes-frFR: Navigateur d'améliorations d'équipement et suivi BiS avec pourcentages de poids de statistiques par spécialisation et double spécialisation
+## Notes-itIT: Browser di potenziamenti equipaggiamento e tracker BiS con percentuali dei pesi statistiche per specializzazione e doppia specializzazione
+## Notes-koKR: 특성 및 이중 특성 능력치 가중치 백분율을 지원하는 캐릭터 장비 업그레이드 브라우저 및 BiS 추적기
+## Notes-ptBR: Navegador de melhorias de equipamento e rastreador BiS com porcentagens de pesos de atributos por especialização e dupla especialização
+## Notes-ruRU: Браузер улучшений экипировки и трекер BiS с процентами весов характеристик для текущей и двойной специализации
+## Notes-zhCN: 角色装备升级浏览器和BiS追踪器，支持当前专精与双专精属性权重百分比评分
+## Notes-zhTW: 角色裝備升級瀏覽器與BiS追蹤器，支援目前專精與雙專精屬性權重百分比評分
+## Author: D4KiR |T135769:16:16:0:0|t
+## Category: Loot
+## Category-deDE: Beute
+## Category-esES: Botín
+## Category-esMX: Botín
+## Category-frFR: Butin
+## Category-itIT: Bottino
+## Category-koKR: 전리품
+## Category-ptBR: Saque
+## Category-ruRU: Добыча
+## Category-zhCN: 战利品
+## Category-zhTW: 戰利品
+## DefaultState: enabled
+## OptionalDeps: AzerothCompendium
+## SavedVariables: NEXTINSLOT_DB
+## SavedVariablesPerCharacter: NEXTINSLOT_PC
+## X-Curse-Project-ID: 1915962
+## X-Wago-ID: RNLxvYNo
+## IconTexture: 135769
+
+libs\D4Lib\D4Lib.xml
+
+locale\enUS.lua
+locale\deDE.lua
+locale\esES.lua
+locale\esMX.lua
+locale\frFR.lua
+locale\itIT.lua
+locale\koKR.lua
+locale\ptBR.lua
+locale\ruRU.lua
+locale\zhCN.lua
+locale\zhTW.lua
+
+data\forever\meta.lua
+data\forever\items.lua
+data\forever\sources.lua
+
+core.lua
+specs.lua
+scoring.lua
+theme.lua
+ui.lua
+tooltip.lua
+compendium.lua
+settings.lua

@@ -1,0 +1,4 @@
+package-as: NextInSlot
+
+ignore:
+  - README.md
