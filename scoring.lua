@@ -558,3 +558,198 @@ function NextInSlot:SlotHasUpgrade(slotId, specKey)
 
     return false
 end
+
+local function FindBestSlotForItem(invType, itemId, specKey, linkOrId)
+    local bestSlot = nil
+    local bestCmp = nil
+    local bestMarked = false
+    for _, slot in ipairs(NextInSlot.SLOTS) do
+        if slot.invTypes[invType] then
+            local isMarked = NextInSlot:GetPlannedSlot(specKey, slot.id) == itemId or NextInSlot:IsBisItem(itemId, specKey, slot.id)
+            local cmp = NextInSlot:CompareItemToEquipped(linkOrId, slot.id, specKey)
+            if not bestSlot or (isMarked and not bestMarked) or (isMarked == bestMarked and cmp.pct > bestCmp.pct) then
+                bestSlot = slot
+                bestCmp = cmp
+                bestMarked = isMarked
+            end
+        end
+    end
+
+    return bestSlot, bestCmp
+end
+
+local function IsItemCurrentlyEquipped(itemId, invType)
+    for _, slot in ipairs(NextInSlot.SLOTS) do
+        if slot.invTypes[invType] then
+            local eq = NextInSlot:GetEquippedSlotItem(slot.id)
+            if eq and eq.itemId == itemId then return true end
+        end
+    end
+
+    return false
+end
+
+local function ResolveLocationGroupKey(src)
+    if not src then return nil, nil, nil end
+    if src.t == "quest" then
+        if src.z and src.z ~= "" then
+            return "zone:" .. src.z, src.z, "dungeon"
+        end
+
+        return "quest:world", NextInSlot:Trans("LID_SRC_QUEST"), "quest"
+    end
+
+    local name = src.n or ""
+    if name == "" then return nil, nil, nil end
+    if src.t == "dungeon" or src.t == "raid" then
+        return "zone:" .. name, name, src.t
+    end
+
+    return src.t .. ":" .. name, name, src.t
+end
+
+function NextInSlot:GetLocationSummary(specKey, filters)
+    specKey = specKey or self:GetSelectedSpecKey()
+    local dualSpec = self:GetDualSpecKey()
+    if dualSpec == specKey then
+        local activeSpec = self:GetActiveSpecKey()
+        dualSpec = activeSpec ~= specKey and activeSpec or nil
+    end
+
+    local sourceFilters = filters and filters.sources or nil
+    local hasActiveSourceFilter = false
+    if type(sourceFilters) == "table" then
+        for _, enabled in pairs(sourceFilters) do
+            if enabled then
+                hasActiveSourceFilter = true
+                break
+            end
+        end
+    end
+
+    local data = self:GetFlavorData()
+    local classToken = self:GetPlayerClassToken()
+    local playerLevel = UnitLevel and UnitLevel("player") or 60
+    local playerSide = self:GetPlayerFactionCode()
+    local usableOnly = not filters or filters.usableOnly ~= false
+    local onlyTarget = filters and (filters.onlyTarget == true or filters.targetsOnly == true) or false
+    local onlyBis = filters and (filters.onlyBis == true or filters.targetsOnly == true) or false
+    local onlyFav = filters and (filters.onlyFav == true or filters.targetsOnly == true) or false
+    local anyMarkFilter = onlyTarget or onlyBis or onlyFav
+    local levelMode = filters and filters.levelMode or "ALL"
+    local minQuality = filters and filters.minQuality or 2
+    local search = filters and filters.search and strlower(strtrim(filters.search)) or ""
+    local sortMode = filters and filters.sortMode or "COUNT"
+
+    local groupsByKey = {}
+    local groups = {}
+
+    for itemId, rec in pairs(data.items) do
+        if (rec.q or 2) >= minQuality and MatchesLevelMode(rec, levelMode, playerLevel) and (not usableOnly or self:CanClassEquipItem(classToken, itemId, rec)) then
+            local srcs = data.sources[itemId]
+            if type(srcs) == "table" and #srcs > 0 and MatchesSourceFilters(srcs, sourceFilters, hasActiveSourceFilter) and not IsItemCurrentlyEquipped(itemId, rec.it) then
+                local info = self:GetItemDisplayInfo(itemId)
+                local slot, cmp = FindBestSlotForItem(rec.it, itemId, specKey, info.link or itemId)
+                if slot and cmp then
+                    local isPlanned = self:GetPlannedSlot(specKey, slot.id) == itemId
+                    local isBis = self:IsBisItem(itemId, specKey, slot.id)
+                    local isFav = self:IsFavorite(itemId)
+                    local isMarked = isPlanned or isBis or isFav
+                    local matchesMark = (onlyTarget and isPlanned) or (onlyBis and isBis) or (onlyFav and isFav)
+                    local keep = anyMarkFilter and matchesMark or (not anyMarkFilter and (cmp.isUpgrade or isMarked))
+                    if keep then
+                        local secondCmp = dualSpec and self:CompareItemToEquipped(info.link or itemId, slot.id, dualSpec) or nil
+                        for _, src in ipairs(srcs) do
+                            local sideOk = playerSide == 0 or not src.sd or src.sd == 0 or src.sd == 3 or src.sd == playerSide
+                            local srcOk = not hasActiveSourceFilter or sourceFilters[src.t] == true
+                            if sideOk and srcOk then
+                                local gKey, gName, gType = ResolveLocationGroupKey(src)
+                                if gKey and gName then
+                                    local srcText = self:FormatSourceText(src)
+                                    local matchesSearch = search == "" or strlower(gName):find(search, 1, true) ~= nil or strlower(info.name):find(search, 1, true) ~= nil or strlower(srcText):find(search, 1, true) ~= nil
+                                    if matchesSearch then
+                                        local g = groupsByKey[gKey]
+                                        if not g then
+                                            g = {
+                                                key = gKey,
+                                                name = gName,
+                                                srcType = gType,
+                                                items = {},
+                                                seen = {},
+                                                totalPct = 0,
+                                                bestPct = -9999,
+                                                markedCount = 0,
+                                            }
+                                            groupsByKey[gKey] = g
+                                            table.insert(groups, g)
+                                        elseif src.t == "raid" or (src.t == "dungeon" and g.srcType == "quest") then
+                                            g.srcType = src.t
+                                        end
+
+                                        if not g.seen[itemId] then
+                                            g.seen[itemId] = true
+                                            local pctGain = cmp.pct > 0 and cmp.pct or 0
+                                            g.totalPct = g.totalPct + pctGain
+                                            if cmp.pct > g.bestPct then g.bestPct = cmp.pct end
+                                            if isMarked then g.markedCount = g.markedCount + 1 end
+                                            table.insert(g.items, {
+                                                itemId = itemId,
+                                                slotId = slot.id,
+                                                slotLabel = slot.label,
+                                                rec = rec,
+                                                info = info,
+                                                source = src,
+                                                sourceText = srcText,
+                                                cmp = cmp,
+                                                dualSpec = dualSpec,
+                                                dualCmp = secondCmp,
+                                                isPlanned = isPlanned,
+                                                isBis = isBis,
+                                                isFav = isFav,
+                                                isMarked = isMarked,
+                                            })
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    for _, g in ipairs(groups) do
+        g.count = #g.items
+        if g.bestPct == -9999 then g.bestPct = 0 end
+        table.sort(g.items, function(a, b)
+            if a.isPlanned ~= b.isPlanned then return a.isPlanned end
+            if a.isBis ~= b.isBis then return a.isBis end
+            if a.cmp.pct ~= b.cmp.pct then return a.cmp.pct > b.cmp.pct end
+            if a.info.ilvl ~= b.info.ilvl then return a.info.ilvl > b.info.ilvl end
+            return a.info.name < b.info.name
+        end)
+    end
+
+    table.sort(groups, function(a, b)
+        if sortMode == "TOTAL_PCT" then
+            if a.totalPct ~= b.totalPct then return a.totalPct > b.totalPct end
+            if a.count ~= b.count then return a.count > b.count end
+        elseif sortMode == "BEST_PCT" then
+            if a.bestPct ~= b.bestPct then return a.bestPct > b.bestPct end
+            if a.count ~= b.count then return a.count > b.count end
+        elseif sortMode == "MARKS" then
+            if a.markedCount ~= b.markedCount then return a.markedCount > b.markedCount end
+            if a.count ~= b.count then return a.count > b.count end
+            if a.totalPct ~= b.totalPct then return a.totalPct > b.totalPct end
+        else
+            if a.count ~= b.count then return a.count > b.count end
+            if a.markedCount ~= b.markedCount then return a.markedCount > b.markedCount end
+            if a.totalPct ~= b.totalPct then return a.totalPct > b.totalPct end
+        end
+
+        return a.name < b.name
+    end)
+
+    return groups
+end

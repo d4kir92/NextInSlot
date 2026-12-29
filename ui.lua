@@ -14,6 +14,17 @@ local LEVEL_MODE_LABELS = {
     ENDGAME = "LID_LVL_ENDGAME",
 }
 
+local LOC_SORT_MODES = {"COUNT", "TOTAL_PCT", "BEST_PCT", "MARKS"}
+local LOC_SORT_LABELS = {
+    COUNT = "LID_LOC_SORT_COUNT",
+    TOTAL_PCT = "LID_LOC_SORT_TOTAL",
+    BEST_PCT = "LID_LOC_SORT_BEST",
+    MARKS = "LID_LOC_SORT_MARKS",
+}
+
+local LOC_ROW_HEIGHT = 42
+local MAX_LOC_ROWS = 22
+
 local function CreateBackdropFrame(frameType, name, parent)
     local ok, f = pcall(CreateFrame, frameType, name, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
     if ok and f then return f end
@@ -220,14 +231,773 @@ local function CreateSpecMenuDropdown(view, parent)
     return btn
 end
 
+local function CreateVerticalScrollBar(parent, onChanged)
+    local sb = CreateFrame("Slider", nil, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    sb:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -3, -4)
+    sb:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -3, 4)
+    sb:SetWidth(12)
+    sb:SetOrientation("VERTICAL")
+    sb:SetMinMaxValues(0, 0)
+    sb:SetValueStep(1)
+    sb:SetObeyStepOnDrag(true)
+    sb:SetValue(0)
+    local thumb = sb:CreateTexture(nil, "ARTWORK")
+    thumb:SetSize(8, 36)
+    thumb:SetTexture("Interface\\Buttons\\WHITE8X8")
+    sb:SetThumbTexture(thumb)
+    sb.thumb = thumb
+    sb:SetScript("OnValueChanged", function(_, val)
+        local off = math.floor(val + 0.5)
+        if onChanged then onChanged(off) end
+    end)
+    return sb
+end
+
+local function BuildLocationsPage(view, locPage)
+    local ui = {
+        groups = {},
+        selectedKey = nil,
+        locScroll = 0,
+        itemScroll = 0,
+        locRows = {},
+        itemRows = {},
+        sourceChips = {},
+    }
+    view.locUI = ui
+
+    local filterPane = CreateBackdropFrame("Frame", nil, locPage)
+    filterPane:SetPoint("TOPLEFT", locPage, "TOPLEFT", 8, -4)
+    filterPane:SetPoint("TOPRIGHT", locPage, "TOPRIGHT", -8, -4)
+    filterPane:SetHeight(64)
+    ui.filterPane = filterPane
+
+    local specBtn = CreateSpecMenuDropdown(view, filterPane)
+    specBtn:SetWidth(156)
+    specBtn:SetHeight(22)
+    specBtn:SetPoint("TOPRIGHT", filterPane, "TOPRIGHT", -6, -6)
+    ui.specBtn = specBtn
+
+    local sortBtn = CreateStyledButton(filterPane, 126, 22, "")
+    sortBtn:SetPoint("RIGHT", specBtn, "LEFT", -4, 0)
+    sortBtn:SetScript("OnClick", function()
+        local idx = 1
+        for i, m in ipairs(LOC_SORT_MODES) do
+            if m == view.locSortMode then
+                idx = i
+                break
+            end
+        end
+
+        view.locSortMode = LOC_SORT_MODES[(idx % #LOC_SORT_MODES) + 1]
+        ui.locScroll = 0
+        view:Refresh()
+    end)
+    ui.sortBtn = sortBtn
+
+    local levelBtn = CreateStyledButton(filterPane, 72, 22, "")
+    levelBtn:SetPoint("RIGHT", sortBtn, "LEFT", -4, 0)
+    levelBtn:SetScript("OnClick", function()
+        local idx = 1
+        for i, m in ipairs(LEVEL_MODES) do
+            if m == view.levelMode then
+                idx = i
+                break
+            end
+        end
+
+        view.levelMode = LEVEL_MODES[(idx % #LEVEL_MODES) + 1]
+        NextInSlot:SetSetting("FILTER_LEVEL_MODE", view.levelMode)
+        ui.locScroll = 0
+        ui.itemScroll = 0
+        view:Refresh()
+    end)
+    ui.levelBtn = levelBtn
+
+    local usableBtn = CreateStyledButton(filterPane, 64, 22, NextInSlot:Trans("LID_FILTER_USABLE"))
+    usableBtn:SetPoint("RIGHT", levelBtn, "LEFT", -4, 0)
+    usableBtn:SetScript("OnClick", function()
+        view.usableOnly = not view.usableOnly
+        NextInSlot:SetSetting("FILTER_USABLE", view.usableOnly)
+        ui.locScroll = 0
+        ui.itemScroll = 0
+        view:Refresh()
+    end)
+    ui.usableBtn = usableBtn
+
+    local searchBox = CreateBackdropFrame("EditBox", nil, filterPane)
+    searchBox:SetHeight(22)
+    searchBox:SetPoint("TOPLEFT", filterPane, "TOPLEFT", 6, -6)
+    searchBox:SetPoint("RIGHT", usableBtn, "LEFT", -6, 0)
+    searchBox:SetAutoFocus(false)
+    searchBox:SetFontObject(ChatFontNormal)
+    searchBox:SetTextInsets(6, 6, 0, 0)
+    local searchPh = searchBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    searchPh:SetPoint("LEFT", searchBox, "LEFT", 7, 0)
+    searchPh:SetText(NextInSlot:Trans("LID_LOC_SEARCH_PLACEHOLDER"))
+    searchBox.placeholder = searchPh
+    searchBox:SetScript("OnTextChanged", function(sel)
+        view.locSearch = sel:GetText() or ""
+        searchPh:SetShown(view.locSearch == "")
+        ui.locScroll = 0
+        ui.itemScroll = 0
+        if view.activeTab == "locations" then view:RefreshLocations() end
+    end)
+    searchBox:SetScript("OnEscapePressed", function(sel) sel:ClearFocus() end)
+    searchBox:SetScript("OnEnterPressed", function(sel) sel:ClearFocus() end)
+    ui.searchBox = searchBox
+
+    local chipDefs = {
+        {key = "all", label = "LID_SRC_ALL", w = 40},
+        {key = "dungeon", label = "LID_SRC_DUNGEON", w = 64},
+        {key = "raid", label = "LID_SRC_RAID", w = 44},
+        {key = "quest", label = "LID_SRC_QUEST", w = 50},
+        {key = "world", label = "LID_SRC_WORLD", w = 50},
+        {key = "crafted", label = "LID_SRC_CRAFTED", w = 58},
+        {key = "reputation", label = "LID_SRC_REP_SHORT", w = 58},
+        {key = "pvp", label = "LID_SRC_PVP", w = 40},
+    }
+    local prevChip = nil
+    for _, def in ipairs(chipDefs) do
+        local chip = CreateStyledButton(filterPane, def.w, 22, NextInSlot:Trans(def.label))
+        if prevChip then
+            chip:SetPoint("LEFT", prevChip, "RIGHT", 4, 0)
+        else
+            chip:SetPoint("TOPLEFT", filterPane, "TOPLEFT", 6, -34)
+        end
+
+        chip.srcKey = def.key
+        chip.labelKey = def.label
+        chip:SetScript("OnClick", function()
+            if def.key == "all" then
+                wipe(view.sourceFilters)
+            elseif def.key == "reputation" then
+                local nv = not (view.sourceFilters.reputation or view.sourceFilters.vendor)
+                view.sourceFilters.reputation = nv or nil
+                view.sourceFilters.vendor = nv or nil
+            else
+                view.sourceFilters[def.key] = not view.sourceFilters[def.key] or nil
+            end
+
+            ui.locScroll = 0
+            ui.itemScroll = 0
+            view:Refresh()
+        end)
+        table.insert(ui.sourceChips, chip)
+        prevChip = chip
+    end
+
+    local favOnlyBtn = CreateStyledButton(filterPane, 48, 22, NextInSlot:Trans("LID_LOC_FILTER_FAV"))
+    favOnlyBtn:SetPoint("TOPRIGHT", filterPane, "TOPRIGHT", -6, -34)
+    favOnlyBtn.tooltipText = NextInSlot:Trans("LID_LOC_FILTER_FAV_TT")
+    favOnlyBtn:SetScript("OnClick", function()
+        view.locOnlyFav = not view.locOnlyFav
+        ui.locScroll = 0
+        ui.itemScroll = 0
+        view:Refresh()
+    end)
+    ui.favOnlyBtn = favOnlyBtn
+
+    local bisOnlyBtn = CreateStyledButton(filterPane, 46, 22, NextInSlot:Trans("LID_LOC_FILTER_BIS"))
+    bisOnlyBtn:SetPoint("RIGHT", favOnlyBtn, "LEFT", -4, 0)
+    bisOnlyBtn.tooltipText = NextInSlot:Trans("LID_LOC_FILTER_BIS_TT")
+    bisOnlyBtn:SetScript("OnClick", function()
+        view.locOnlyBis = not view.locOnlyBis
+        ui.locScroll = 0
+        ui.itemScroll = 0
+        view:Refresh()
+    end)
+    ui.bisOnlyBtn = bisOnlyBtn
+
+    local targetOnlyBtn = CreateStyledButton(filterPane, 64, 22, NextInSlot:Trans("LID_LOC_FILTER_TARGET"))
+    targetOnlyBtn:SetPoint("RIGHT", bisOnlyBtn, "LEFT", -4, 0)
+    targetOnlyBtn.tooltipText = NextInSlot:Trans("LID_LOC_FILTER_TARGET_TT")
+    targetOnlyBtn:SetScript("OnClick", function()
+        view.locOnlyTarget = not view.locOnlyTarget
+        ui.locScroll = 0
+        ui.itemScroll = 0
+        view:Refresh()
+    end)
+    ui.targetOnlyBtn = targetOnlyBtn
+
+    local locListPane = CreateBackdropFrame("Frame", nil, locPage)
+    locListPane:SetPoint("TOPLEFT", filterPane, "BOTTOMLEFT", 0, -6)
+    locListPane:SetPoint("BOTTOMLEFT", locPage, "BOTTOMLEFT", 8, 8)
+    locListPane:SetWidth(296)
+    ui.locListPane = locListPane
+
+    local locHeader = CreateBackdropFrame("Frame", nil, locListPane)
+    locHeader:SetPoint("TOPLEFT", locListPane, "TOPLEFT", 6, -6)
+    locHeader:SetPoint("TOPRIGHT", locListPane, "TOPRIGHT", -6, -6)
+    locHeader:SetHeight(22)
+    ui.locHeader = locHeader
+
+    local locHeaderText = locHeader:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    locHeaderText:SetPoint("LEFT", locHeader, "LEFT", 8, 0)
+    ui.locHeaderText = locHeaderText
+
+    local locHeaderCount = locHeader:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    locHeaderCount:SetPoint("RIGHT", locHeader, "RIGHT", -8, 0)
+    ui.locHeaderCount = locHeaderCount
+
+    local locListArea = CreateBackdropFrame("Frame", nil, locListPane)
+    locListArea:SetPoint("TOPLEFT", locHeader, "BOTTOMLEFT", 0, -4)
+    locListArea:SetPoint("BOTTOMRIGHT", locListPane, "BOTTOMRIGHT", -6, 6)
+    locListArea:EnableMouseWheel(true)
+    ui.locListArea = locListArea
+
+    local locScrollBar = CreateVerticalScrollBar(locListArea, function(off)
+        if off ~= ui.locScroll then
+            ui.locScroll = off
+            view:RenderLocationGroups()
+        end
+    end)
+    ui.locScrollBar = locScrollBar
+
+    locListArea:SetScript("OnMouseWheel", function(_, delta)
+        local vis = math.max(1, math.min(MAX_LOC_ROWS, math.floor(((locListArea:GetHeight() or 320) - 4) / LOC_ROW_HEIGHT)))
+        local maxOff = math.max(0, #ui.groups - vis)
+        local nextOff = math.max(0, math.min(maxOff, ui.locScroll - delta * 3))
+        if nextOff ~= ui.locScroll then
+            ui.locScroll = nextOff
+            locScrollBar:SetValue(nextOff)
+            view:RenderLocationGroups()
+        end
+    end)
+
+    local locEmpty = locListArea:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+    locEmpty:SetPoint("CENTER", locListArea, "CENTER", 0, 0)
+    locEmpty:SetText(NextInSlot:Trans("LID_LOC_NO_LOCATIONS"))
+    locEmpty:Hide()
+    ui.locEmpty = locEmpty
+
+    for i = 1, MAX_LOC_ROWS do
+        local row = CreateBackdropFrame("Button", nil, locListArea)
+        row:SetHeight(LOC_ROW_HEIGHT)
+        row:SetPoint("TOPLEFT", locListArea, "TOPLEFT", 2, -2 - (i - 1) * LOC_ROW_HEIGHT)
+        row:SetPoint("TOPRIGHT", locListArea, "TOPRIGHT", -18, -2 - (i - 1) * LOC_ROW_HEIGHT)
+        row:Hide()
+
+        local countText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        countText:SetPoint("TOPRIGHT", row, "TOPRIGHT", -6, -5)
+        countText:SetJustifyH("RIGHT")
+        row.countText = countText
+
+        local nameText = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        nameText:SetPoint("TOPLEFT", row, "TOPLEFT", 6, -5)
+        nameText:SetPoint("RIGHT", countText, "LEFT", -6, 0)
+        nameText:SetJustifyH("LEFT")
+        nameText:SetWordWrap(false)
+        row.nameText = nameText
+
+        local markText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        markText:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -6, 5)
+        markText:SetJustifyH("RIGHT")
+        row.markText = markText
+
+        local subText = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        subText:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6, 5)
+        subText:SetPoint("RIGHT", markText, "LEFT", -6, 0)
+        subText:SetJustifyH("LEFT")
+        subText:SetWordWrap(false)
+        row.subText = subText
+
+        row:SetScript("OnEnter", function(sel)
+            local p = Theme:GetPalette(view:GetDesign())
+            if sel.SetBackdropColor then sel:SetBackdropColor(p.rowHover[1], p.rowHover[2], p.rowHover[3], p.rowHover[4]) end
+        end)
+        row:SetScript("OnLeave", function(sel)
+            view:StyleLocationGroupRow(sel, sel.rowIndex)
+        end)
+        row:SetScript("OnClick", function(sel)
+            if not sel.group then return end
+            ui.selectedKey = sel.group.key
+            ui.itemScroll = 0
+            view:RenderLocationGroups()
+            view:RenderLocationItems()
+        end)
+        row.rowIndex = i
+        table.insert(ui.locRows, row)
+    end
+
+    local itemsPane = CreateBackdropFrame("Frame", nil, locPage)
+    itemsPane:SetPoint("TOPLEFT", locListPane, "TOPRIGHT", 8, 0)
+    itemsPane:SetPoint("BOTTOMRIGHT", locPage, "BOTTOMRIGHT", -8, 8)
+    ui.itemsPane = itemsPane
+
+    local itemsHeader = CreateBackdropFrame("Frame", nil, itemsPane)
+    itemsHeader:SetPoint("TOPLEFT", itemsPane, "TOPLEFT", 6, -6)
+    itemsHeader:SetPoint("TOPRIGHT", itemsPane, "TOPRIGHT", -6, -6)
+    itemsHeader:SetHeight(22)
+    ui.itemsHeader = itemsHeader
+
+    local itemsHeaderTitle = itemsHeader:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    itemsHeaderTitle:SetPoint("LEFT", itemsHeader, "LEFT", 8, 0)
+    itemsHeaderTitle:SetJustifyH("LEFT")
+    itemsHeaderTitle:SetWordWrap(false)
+    ui.itemsHeaderTitle = itemsHeaderTitle
+
+    local itemsHeaderHint = itemsHeader:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    itemsHeaderHint:SetPoint("RIGHT", itemsHeader, "RIGHT", -8, 0)
+    itemsHeaderHint:SetJustifyH("RIGHT")
+    ui.itemsHeaderHint = itemsHeaderHint
+
+    local itemsArea = CreateBackdropFrame("Frame", nil, itemsPane)
+    itemsArea:SetPoint("TOPLEFT", itemsHeader, "BOTTOMLEFT", 0, -4)
+    itemsArea:SetPoint("BOTTOMRIGHT", itemsPane, "BOTTOMRIGHT", -6, 6)
+    itemsArea:EnableMouseWheel(true)
+    ui.itemsArea = itemsArea
+
+    local itemScrollBar = CreateVerticalScrollBar(itemsArea, function(off)
+        if off ~= ui.itemScroll then
+            ui.itemScroll = off
+            view:RenderLocationItems()
+        end
+    end)
+    ui.itemScrollBar = itemScrollBar
+
+    itemsArea:SetScript("OnMouseWheel", function(_, delta)
+        local grp = view:GetSelectedLocationGroup()
+        local total = grp and #grp.items or 0
+        local vis = math.max(1, math.min(MAX_POOLED_ROWS, math.floor(((itemsArea:GetHeight() or 320) - 4) / ROW_HEIGHT)))
+        local maxOff = math.max(0, total - vis)
+        local nextOff = math.max(0, math.min(maxOff, ui.itemScroll - delta * 3))
+        if nextOff ~= ui.itemScroll then
+            ui.itemScroll = nextOff
+            itemScrollBar:SetValue(nextOff)
+            view:RenderLocationItems()
+        end
+    end)
+
+    local itemsEmpty = itemsArea:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+    itemsEmpty:SetPoint("CENTER", itemsArea, "CENTER", 0, 0)
+    itemsEmpty:SetText(NextInSlot:Trans("LID_NO_ITEMS"))
+    itemsEmpty:Hide()
+    ui.itemsEmpty = itemsEmpty
+
+    for i = 1, MAX_POOLED_ROWS do
+        local row = CreateBackdropFrame("Button", nil, itemsArea)
+        row:SetHeight(ROW_HEIGHT)
+        row:SetPoint("TOPLEFT", itemsArea, "TOPLEFT", 2, -2 - (i - 1) * ROW_HEIGHT)
+        row:SetPoint("TOPRIGHT", itemsArea, "TOPRIGHT", -18, -2 - (i - 1) * ROW_HEIGHT)
+        row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        row:Hide()
+
+        local bisBar = row:CreateTexture(nil, "ARTWORK")
+        bisBar:SetWidth(3)
+        bisBar:SetPoint("TOPLEFT", row, "TOPLEFT", 0, -2)
+        bisBar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 2)
+        bisBar:SetTexture("Interface\\Buttons\\WHITE8X8")
+        bisBar:SetVertexColor(0.98, 0.78, 0.18, 1)
+        bisBar:Hide()
+        row.bisBar = bisBar
+
+        local icon = row:CreateTexture(nil, "ARTWORK")
+        icon:SetSize(34, 34)
+        icon:SetPoint("LEFT", row, "LEFT", 6, 0)
+        icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        row.icon = icon
+
+        local iconBorder = row:CreateTexture(nil, "OVERLAY")
+        iconBorder:SetPoint("TOPLEFT", icon, "TOPLEFT", -1, 1)
+        iconBorder:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", 1, -1)
+        iconBorder:SetTexture("Interface\\Buttons\\WHITE8X8")
+        iconBorder:SetDrawLayer("BACKGROUND")
+        row.iconBorder = iconBorder
+
+        local bisBtn = CreateFrame("Button", nil, row)
+        bisBtn:SetSize(22, 22)
+        bisBtn:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+        local bisTex = bisBtn:CreateTexture(nil, "ARTWORK")
+        bisTex:SetSize(16, 16)
+        bisTex:SetPoint("CENTER")
+        bisTex:SetTexture("Interface\\GroupFrame\\UI-Group-LeaderIcon")
+        bisBtn.tex = bisTex
+        bisBtn:SetScript("OnEnter", function(sel)
+            GameTooltip:SetOwner(sel, "ANCHOR_TOP")
+            GameTooltip:SetText(NextInSlot:Trans("LID_TOGGLE_BIS"), 1, 0.82, 0)
+            GameTooltip:Show()
+        end)
+        bisBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        bisBtn:SetScript("OnClick", function()
+            if row.entry then
+                NextInSlot:ToggleBisItem(row.entry.itemId, view:GetCurrentSpecKey(), row.entry.slotId)
+            end
+        end)
+        row.bisBtn = bisBtn
+
+        local favBtn = CreateFrame("Button", nil, row)
+        favBtn:SetSize(22, 22)
+        favBtn:SetPoint("RIGHT", bisBtn, "LEFT", -2, 0)
+        local favTex = favBtn:CreateTexture(nil, "ARTWORK")
+        favTex:SetSize(16, 16)
+        favTex:SetPoint("CENTER")
+        favTex:SetTexture("Interface\\COMMON\\ReputationStar")
+        favTex:SetTexCoord(0, 0.5, 0, 0.5)
+        favBtn.tex = favTex
+        favBtn:SetScript("OnEnter", function(sel)
+            GameTooltip:SetOwner(sel, "ANCHOR_TOP")
+            GameTooltip:SetText(NextInSlot:Trans("LID_TOGGLE_FAV"), 1, 0.82, 0)
+            GameTooltip:Show()
+        end)
+        favBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        favBtn:SetScript("OnClick", function()
+            if row.entry then NextInSlot:ToggleFavorite(row.entry.itemId) end
+        end)
+        row.favBtn = favBtn
+
+        local primText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        primText:SetPoint("RIGHT", favBtn, "LEFT", -8, 6)
+        primText:SetWidth(86)
+        primText:SetJustifyH("RIGHT")
+        row.primText = primText
+
+        local primSub = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        primSub:SetPoint("TOPRIGHT", primText, "BOTTOMRIGHT", 0, -2)
+        primSub:SetWidth(86)
+        primSub:SetJustifyH("RIGHT")
+        row.primSub = primSub
+
+        local nameText = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        nameText:SetPoint("TOPLEFT", icon, "TOPRIGHT", 8, -2)
+        nameText:SetPoint("RIGHT", primText, "LEFT", -8, 0)
+        nameText:SetJustifyH("LEFT")
+        nameText:SetWordWrap(false)
+        row.nameText = nameText
+
+        local srcText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        srcText:SetPoint("BOTTOMLEFT", icon, "BOTTOMRIGHT", 8, 2)
+        srcText:SetPoint("RIGHT", primText, "LEFT", -8, 0)
+        srcText:SetJustifyH("LEFT")
+        srcText:SetWordWrap(false)
+        row.srcText = srcText
+
+        row:SetScript("OnEnter", function(sel)
+            local p = Theme:GetPalette(view:GetDesign())
+            if sel.SetBackdropColor then sel:SetBackdropColor(p.rowHover[1], p.rowHover[2], p.rowHover[3], p.rowHover[4]) end
+            if sel.entry then ShowItemTooltip(sel, sel.entry.itemId, sel.entry.info.link) end
+        end)
+        row:SetScript("OnLeave", function(sel)
+            view:StyleLocationItemRow(sel, sel.rowIndex)
+            GameTooltip:Hide()
+        end)
+        row:SetScript("OnClick", function(sel, button)
+            if not sel.entry then return end
+            local link = sel.entry.info.link
+            if button == "RightButton" then
+                view.selectedSlot = sel.entry.slotId
+                view.scrollOffset = 0
+                view:SetActiveTab("gear")
+                return
+            end
+
+            if IsShiftKeyDown and IsShiftKeyDown() and link and ChatEdit_InsertLink then
+                ChatEdit_InsertLink(link)
+            else
+                local curPlanned = NextInSlot:GetPlannedSlot(view:GetCurrentSpecKey(), sel.entry.slotId)
+                if curPlanned == sel.entry.itemId then
+                    view:SetPlannedSlot(sel.entry.slotId, nil)
+                else
+                    view:SetPlannedSlot(sel.entry.slotId, sel.entry.itemId)
+                end
+            end
+        end)
+        row.rowIndex = i
+        table.insert(ui.itemRows, row)
+    end
+
+    function view:GetSelectedLocationGroup()
+        if not ui.groups or #ui.groups == 0 then return nil end
+        if ui.selectedKey then
+            for _, g in ipairs(ui.groups) do
+                if g.key == ui.selectedKey then return g end
+            end
+        end
+
+        ui.selectedKey = ui.groups[1].key
+        return ui.groups[1]
+    end
+
+    function view:StyleLocationGroupRow(row, idx)
+        local p = Theme:GetPalette(self:GetDesign())
+        local selected = row.group and row.group.key == ui.selectedKey
+        local c = selected and p.rowHover or ((idx % 2 == 1) and p.rowA or p.rowB)
+        if Theme:EnsureBackdrop(row) then
+            row:SetBackdrop(Theme.BACKDROP_FLAT)
+            row:SetBackdropColor(c[1], c[2], c[3], c[4])
+            if selected then
+                row:SetBackdropBorderColor(p.accent[1], p.accent[2], p.accent[3], 0.95)
+            else
+                row:SetBackdropBorderColor(0, 0, 0, 0)
+            end
+        end
+    end
+
+    function view:StyleLocationItemRow(row, idx)
+        local p = Theme:GetPalette(self:GetDesign())
+        local isPlanned = row.entry and NextInSlot:GetPlannedSlot(self:GetCurrentSpecKey(), row.entry.slotId) == row.entry.itemId
+        local c = isPlanned and p.rowHover or ((idx % 2 == 1) and p.rowA or p.rowB)
+        if Theme:EnsureBackdrop(row) then
+            row:SetBackdrop(Theme.BACKDROP_FLAT)
+            row:SetBackdropColor(c[1], c[2], c[3], c[4])
+            if isPlanned then
+                row:SetBackdropBorderColor(p.accent[1], p.accent[2], p.accent[3], 0.85)
+            else
+                row:SetBackdropBorderColor(0, 0, 0, 0)
+            end
+        end
+    end
+
+    function view:ApplyLocationsTheme(design, p)
+        Theme:ApplySurface(filterPane, "panel", design)
+        Theme:ApplySurface(locListPane, "panel", design)
+        Theme:ApplySurface(itemsPane, "panel", design)
+        Theme:ApplySurface(locHeader, "control", design, 5)
+        Theme:ApplySurface(itemsHeader, "control", design, 5)
+        Theme:ApplySurface(locListArea, "inset", design)
+        Theme:ApplySurface(itemsArea, "inset", design)
+        Theme:ApplySurface(searchBox, "control", design, 5)
+        searchBox:SetTextColor(p.text[1], p.text[2], p.text[3], 1)
+
+        for _, sb in ipairs({locScrollBar, itemScrollBar}) do
+            if Theme:EnsureBackdrop(sb) then
+                sb:SetBackdrop(Theme.BACKDROP_FLAT)
+                sb:SetBackdropColor(p.panel[1], p.panel[2], p.panel[3], 0.8)
+                sb:SetBackdropBorderColor(p.border[1], p.border[2], p.border[3], 0.6)
+            end
+
+            sb.thumb:SetVertexColor(p.thumb[1], p.thumb[2], p.thumb[3], 0.9)
+        end
+
+        specBtn.designOverride = design
+        Theme:ApplyButton(specBtn, false, design)
+        if specBtn.arrow and specBtn.arrow.SetVertexColor then
+            specBtn.arrow:SetVertexColor(p.muted[1], p.muted[2], p.muted[3], 1)
+        end
+
+        sortBtn.designOverride = design
+        Theme:ApplyButton(sortBtn, false, design)
+        targetOnlyBtn.designOverride = design
+        targetOnlyBtn.isActive = self.locOnlyTarget
+        Theme:ApplyButton(targetOnlyBtn, self.locOnlyTarget, design)
+        bisOnlyBtn.designOverride = design
+        bisOnlyBtn.isActive = self.locOnlyBis
+        Theme:ApplyButton(bisOnlyBtn, self.locOnlyBis, design)
+        favOnlyBtn.designOverride = design
+        favOnlyBtn.isActive = self.locOnlyFav
+        Theme:ApplyButton(favOnlyBtn, self.locOnlyFav, design)
+        usableBtn.designOverride = design
+        usableBtn.isActive = self.usableOnly
+        Theme:ApplyButton(usableBtn, self.usableOnly, design)
+        levelBtn.designOverride = design
+        levelBtn.isActive = self.levelMode ~= "ALL"
+        Theme:ApplyButton(levelBtn, self.levelMode ~= "ALL", design)
+
+        local anySrc = false
+        for _, v in pairs(self.sourceFilters) do
+            if v then
+                anySrc = true
+                break
+            end
+        end
+
+        for _, chip in ipairs(ui.sourceChips) do
+            chip.designOverride = design
+            local active = false
+            if chip.srcKey == "all" then
+                active = not anySrc
+            elseif chip.srcKey == "reputation" then
+                active = self.sourceFilters.reputation == true or self.sourceFilters.vendor == true
+            else
+                active = self.sourceFilters[chip.srcKey] == true
+            end
+
+            chip.isActive = active
+            Theme:ApplyButton(chip, active, design)
+        end
+    end
+
+    function view:RefreshLocationsLabels()
+        searchPh:SetText(NextInSlot:Trans("LID_LOC_SEARCH_PLACEHOLDER"))
+        targetOnlyBtn.label:SetText(NextInSlot:Trans("LID_LOC_FILTER_TARGET"))
+        targetOnlyBtn.tooltipText = NextInSlot:Trans("LID_LOC_FILTER_TARGET_TT")
+        bisOnlyBtn.label:SetText(NextInSlot:Trans("LID_LOC_FILTER_BIS"))
+        bisOnlyBtn.tooltipText = NextInSlot:Trans("LID_LOC_FILTER_BIS_TT")
+        favOnlyBtn.label:SetText(NextInSlot:Trans("LID_LOC_FILTER_FAV"))
+        favOnlyBtn.tooltipText = NextInSlot:Trans("LID_LOC_FILTER_FAV_TT")
+        usableBtn.label:SetText(NextInSlot:Trans("LID_FILTER_USABLE"))
+        levelBtn.label:SetText(NextInSlot:Trans(LEVEL_MODE_LABELS[self.levelMode] or "LID_LVL_ALL"))
+        sortBtn.label:SetText(NextInSlot:Trans(LOC_SORT_LABELS[self.locSortMode] or "LID_LOC_SORT_COUNT"))
+        locHeaderText:SetText(NextInSlot:Trans("LID_TAB_LOCATIONS"))
+        itemsHeaderHint:SetText(NextInSlot:Trans("LID_LOC_ITEM_HINT"))
+        locEmpty:SetText(NextInSlot:Trans("LID_LOC_NO_LOCATIONS"))
+        itemsEmpty:SetText(NextInSlot:Trans("LID_NO_ITEMS"))
+        for _, chip in ipairs(ui.sourceChips) do
+            chip.label:SetText(NextInSlot:Trans(chip.labelKey))
+        end
+    end
+
+    function view:RenderLocationGroups()
+        local vis = math.max(1, math.min(MAX_LOC_ROWS, math.floor(((locListArea:GetHeight() or 320) - 4) / LOC_ROW_HEIGHT)))
+        local maxOff = math.max(0, #ui.groups - vis)
+        if ui.locScroll > maxOff then ui.locScroll = maxOff end
+        locScrollBar:SetMinMaxValues(0, maxOff)
+        locScrollBar:SetValue(ui.locScroll)
+        locScrollBar:SetShown(maxOff > 0)
+        locEmpty:SetShown(#ui.groups == 0)
+
+        local p = Theme:GetPalette(self:GetDesign())
+        for i = 1, MAX_LOC_ROWS do
+            local row = ui.locRows[i]
+            local g = i <= vis and ui.groups[ui.locScroll + i] or nil
+            if g then
+                row.group = g
+                self:StyleLocationGroupRow(row, i)
+                local srcDef = NextInSlot.SOURCE_BY_KEY[g.srcType]
+                local prefix = ""
+                if srcDef then
+                    local sc = srcDef.color
+                    prefix = string.format("|cff%02x%02x%02x[%s]|r ", sc[1] * 255, sc[2] * 255, sc[3] * 255, srcDef.tag)
+                end
+
+                row.nameText:SetText(prefix .. g.name)
+                row.nameText:SetTextColor(p.text[1], p.text[2], p.text[3], 1)
+                row.countText:SetText(string.format("%d %s", g.count, NextInSlot:Trans(g.count == 1 and "LID_LOC_ITEM_ONE" or "LID_LOC_ITEMS_MANY")))
+                row.countText:SetTextColor(p.upgrade[1], p.upgrade[2], p.upgrade[3], 1)
+                row.subText:SetText(string.format("%s +%.1f%%  |  %s +%.1f%%", NextInSlot:Trans("LID_LOC_BEST_SHORT"), math.max(0, g.bestPct), NextInSlot:Trans("LID_LOC_TOTAL_SHORT"), math.max(0, g.totalPct)))
+                if g.markedCount > 0 then
+                    row.markText:SetText(string.format("%d %s", g.markedCount, NextInSlot:Trans("LID_LOC_MARKS_SHORT")))
+                    row.markText:SetTextColor(0.98, 0.78, 0.18, 1)
+                else
+                    row.markText:SetText("")
+                end
+
+                row:Show()
+            else
+                row.group = nil
+                row:Hide()
+            end
+        end
+    end
+
+    function view:RenderLocationItems()
+        local grp = self:GetSelectedLocationGroup()
+        local list = grp and grp.items or {}
+        if grp then
+            itemsHeaderTitle:SetText(string.format("%s (%d %s)", grp.name, grp.count, NextInSlot:Trans(grp.count == 1 and "LID_LOC_ITEM_ONE" or "LID_LOC_ITEMS_MANY")))
+        else
+            itemsHeaderTitle:SetText(NextInSlot:Trans("LID_TAB_LOCATIONS"))
+        end
+
+        local vis = math.max(1, math.min(MAX_POOLED_ROWS, math.floor(((itemsArea:GetHeight() or 320) - 4) / ROW_HEIGHT)))
+        local maxOff = math.max(0, #list - vis)
+        if ui.itemScroll > maxOff then ui.itemScroll = maxOff end
+        itemScrollBar:SetMinMaxValues(0, maxOff)
+        itemScrollBar:SetValue(ui.itemScroll)
+        itemScrollBar:SetShown(maxOff > 0)
+        itemsEmpty:SetShown(#list == 0)
+
+        local p = Theme:GetPalette(self:GetDesign())
+        for i = 1, MAX_POOLED_ROWS do
+            local row = ui.itemRows[i]
+            local entry = i <= vis and list[ui.itemScroll + i] or nil
+            if entry then
+                row.entry = entry
+                self:StyleLocationItemRow(row, i)
+                row.bisBar:SetShown(entry.isBis)
+                row.icon:SetTexture(entry.info.icon or 134400)
+                local qc = NextInSlot.QUALITY_COLORS[entry.info.quality] or {1, 1, 1}
+                row.iconBorder:SetVertexColor(qc[1], qc[2], qc[3], 1)
+
+                local slotTag = string.format(" |cff9ca3af[%s]|r", NextInSlot:Trans(entry.slotLabel))
+                local lvlInfo = entry.info.ilvl > 0 and string.format(" |cff9ca3af(i%d)|r", entry.info.ilvl) or ""
+                row.nameText:SetText(entry.info.name .. lvlInfo .. slotTag)
+                row.nameText:SetTextColor(qc[1], qc[2], qc[3], 1)
+
+                local tags = {}
+                local own = NextInSlot:GetItemOwnershipLocation(entry.itemId)
+                if own == "BAGS" then
+                    table.insert(tags, "|cff2dd4bf[BAGS]|r")
+                elseif own == "BANK" then
+                    table.insert(tags, "|cff73bdff[BANK]|r")
+                end
+
+                if NextInSlot:GetPlannedSlot(self:GetCurrentSpecKey(), entry.slotId) == entry.itemId then
+                    table.insert(tags, "|cffbb86fc[" .. NextInSlot:Trans("LID_LOC_TARGET_TAG") .. "]|r")
+                end
+
+                local detail = entry.source and entry.source.d or ""
+                if entry.source and entry.source.t == "quest" then
+                    detail = "[QST] " .. (entry.source.n or "")
+                elseif detail == "" then
+                    detail = entry.sourceText or ""
+                elseif entry.source and entry.source.ch and entry.source.ch > 0 then
+                    detail = string.format("%s (%.1f%%)", detail, entry.source.ch)
+                end
+
+                local tagPrefix = #tags > 0 and (table.concat(tags, " ") .. " ") or ""
+                row.srcText:SetText(tagPrefix .. detail)
+                row.srcText:SetTextColor(p.muted[1], p.muted[2], p.muted[3], 1)
+
+                local pTxt, pCol = FormatDeltaText(entry.cmp, false)
+                row.primText:SetText(pTxt)
+                row.primText:SetTextColor(pCol[1], pCol[2], pCol[3], 1)
+                row.primSub:SetText(string.format("%.1f", entry.cmp.score))
+
+                row.favBtn.tex:SetDesaturated(not entry.isFav)
+                row.favBtn.tex:SetAlpha(entry.isFav and 1 or 0.32)
+                row.bisBtn.tex:SetDesaturated(not entry.isBis)
+                row.bisBtn.tex:SetAlpha(entry.isBis and 1 or 0.32)
+                row:Show()
+            else
+                row.entry = nil
+                row:Hide()
+            end
+        end
+    end
+
+    function view:RefreshLocations()
+        local specKey = self:GetCurrentSpecKey()
+        local specInfo = NextInSlot:GetSpecInfo(specKey)
+        local iconPrefix = specInfo and specInfo.icon and ("|T" .. specInfo.icon .. ":14:14:0:0|t ") or ""
+        specBtn.label:SetText(iconPrefix .. NextInSlot:GetSpecName(specKey))
+
+        ui.groups = NextInSlot:GetLocationSummary(specKey, {
+            search = self.locSearch,
+            sources = self.sourceFilters,
+            usableOnly = self.usableOnly,
+            onlyTarget = self.locOnlyTarget,
+            onlyBis = self.locOnlyBis,
+            onlyFav = self.locOnlyFav,
+            levelMode = self.levelMode,
+            sortMode = self.locSortMode,
+        })
+        locHeaderCount:SetText(tostring(#ui.groups))
+        self:RenderLocationGroups()
+        self:RenderLocationItems()
+    end
+
+    locListArea:SetScript("OnSizeChanged", function()
+        if locPage:IsShown() then view:RenderLocationGroups() end
+    end)
+    itemsArea:SetScript("OnSizeChanged", function()
+        if locPage:IsShown() then view:RenderLocationItems() end
+    end)
+end
+
 function NextInSlot:CreateBrowserView(parent, opts)
     opts = opts or {}
     local view = {
         embedded = opts.embedded == true,
         getDesign = opts.getDesign,
+        activeTab = "gear",
         selectedSlot = 1,
         selectedSpec = nil,
         search = "",
+        locSearch = "",
+        locOnlyTarget = false,
+        locOnlyBis = false,
+        locOnlyFav = false,
+        locSortMode = "COUNT",
         sourceFilters = {},
         usableOnly = NextInSlot:GetSetting("FILTER_USABLE", true) ~= false,
         upgradesOnly = NextInSlot:GetSetting("FILTER_UPGRADES_ONLY", false) == true,
@@ -307,9 +1077,45 @@ function NextInSlot:CreateBrowserView(parent, opts)
     root:SetAllPoints(parent)
     view.root = root
 
-    local leftPane = CreateBackdropFrame("Frame", nil, root)
-    leftPane:SetPoint("TOPLEFT", root, "TOPLEFT", 8, -8)
-    leftPane:SetPoint("BOTTOMLEFT", root, "BOTTOMLEFT", 8, 8)
+    local tabBar = CreateFrame("Frame", nil, root)
+    tabBar:SetPoint("TOPLEFT", root, "TOPLEFT", 8, -4)
+    tabBar:SetPoint("TOPRIGHT", root, "TOPRIGHT", -8, -4)
+    tabBar:SetHeight(24)
+    view.tabBar = tabBar
+
+    local gearTabBtn = CreateStyledButton(tabBar, 134, 22, "|T132630:14:14:0:0|t " .. NextInSlot:Trans("LID_TAB_GEAR"))
+    gearTabBtn:SetPoint("LEFT", tabBar, "LEFT", 0, 0)
+    view.gearTabBtn = gearTabBtn
+
+    local locTabBtn = CreateStyledButton(tabBar, 158, 22, "|T134269:14:14:0:0|t " .. NextInSlot:Trans("LID_TAB_LOCATIONS"))
+    locTabBtn:SetPoint("LEFT", gearTabBtn, "RIGHT", 6, 0)
+    view.locTabBtn = locTabBtn
+
+    local gearPage = CreateFrame("Frame", nil, root)
+    gearPage:SetPoint("TOPLEFT", root, "TOPLEFT", 0, -28)
+    gearPage:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", 0, 0)
+    view.gearPage = gearPage
+
+    local locPage = CreateFrame("Frame", nil, root)
+    locPage:SetPoint("TOPLEFT", root, "TOPLEFT", 0, -28)
+    locPage:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", 0, 0)
+    locPage:Hide()
+    view.locPage = locPage
+
+    function view:SetActiveTab(tabKey)
+        self.activeTab = tabKey == "locations" and "locations" or "gear"
+        gearPage:SetShown(self.activeTab == "gear")
+        locPage:SetShown(self.activeTab == "locations")
+        self:Refresh()
+        if self.activeTab == "gear" then self:ApplyModelPreview() end
+    end
+
+    gearTabBtn:SetScript("OnClick", function() view:SetActiveTab("gear") end)
+    locTabBtn:SetScript("OnClick", function() view:SetActiveTab("locations") end)
+
+    local leftPane = CreateBackdropFrame("Frame", nil, gearPage)
+    leftPane:SetPoint("TOPLEFT", gearPage, "TOPLEFT", 8, -4)
+    leftPane:SetPoint("BOTTOMLEFT", gearPage, "BOTTOMLEFT", 8, 8)
     leftPane:SetWidth(282)
     view.leftPane = leftPane
 
@@ -494,9 +1300,9 @@ function NextInSlot:CreateBrowserView(parent, opts)
         view.slotButtons[slot.id] = sb
     end
 
-    local rightPane = CreateBackdropFrame("Frame", nil, root)
+    local rightPane = CreateBackdropFrame("Frame", nil, gearPage)
     rightPane:SetPoint("TOPLEFT", leftPane, "TOPRIGHT", 8, 0)
-    rightPane:SetPoint("BOTTOMRIGHT", root, "BOTTOMRIGHT", -8, 8)
+    rightPane:SetPoint("BOTTOMRIGHT", gearPage, "BOTTOMRIGHT", -8, 8)
     view.rightPane = rightPane
 
     local topBar = CreateFrame("Frame", nil, rightPane)
@@ -916,6 +1722,13 @@ function NextInSlot:CreateBrowserView(parent, opts)
         Theme:ApplyButton(resetModelBtn, false, design)
         resetSlotBtn.designOverride = design
         Theme:ApplyButton(resetSlotBtn, false, design)
+        gearTabBtn.designOverride = design
+        gearTabBtn.isActive = self.activeTab == "gear"
+        Theme:ApplyButton(gearTabBtn, self.activeTab == "gear", design)
+        locTabBtn.designOverride = design
+        locTabBtn.isActive = self.activeTab == "locations"
+        Theme:ApplyButton(locTabBtn, self.activeTab == "locations", design)
+        if self.ApplyLocationsTheme then self:ApplyLocationsTheme(design, p) end
 
         local anySrc = false
         for _, v in pairs(self.sourceFilters) do
@@ -1069,6 +1882,9 @@ function NextInSlot:CreateBrowserView(parent, opts)
         levelBtn.label:SetText(NextInSlot:Trans(LEVEL_MODE_LABELS[self.levelMode] or "LID_LVL_ALL"))
         resetModelBtn.label:SetText(NextInSlot:Trans("LID_RESET"))
         resetSlotBtn.label:SetText(NextInSlot:Trans("LID_RESET_SLOT"))
+        gearTabBtn.label:SetText("|T132630:14:14:0:0|t " .. NextInSlot:Trans("LID_TAB_GEAR"))
+        locTabBtn.label:SetText("|T134269:14:14:0:0|t " .. NextInSlot:Trans("LID_TAB_LOCATIONS"))
+        if self.RefreshLocationsLabels then self:RefreshLocationsLabels() end
         hdrItem:SetText(NextInSlot:Trans("LID_COL_ITEM"))
         hdrActions:SetText(NextInSlot:Trans("LID_COL_MARKS"))
         emptyText:SetText(NextInSlot:Trans("LID_NO_ITEMS"))
@@ -1197,12 +2013,18 @@ function NextInSlot:CreateBrowserView(parent, opts)
         end
     end
 
+    BuildLocationsPage(view, locPage)
+
     function view:Refresh()
         if not root:IsShown() then return end
         self:RefreshLabels()
         self:ApplyTheme()
-        self:RefreshCharacterPanel()
-        self:RefreshList()
+        if self.activeTab == "locations" then
+            self:RefreshLocations()
+        else
+            self:RefreshCharacterPanel()
+            self:RefreshList()
+        end
     end
 
     root:SetScript("OnShow", function()
@@ -1337,9 +2159,9 @@ function NextInSlot:GetMainWindow()
         name = "NextInSlotMainFrame",
         title = string.format("|T%s:18:18:0:0|t NextInSlot", self:GetAddonIcon()),
         width = db.WINDOW_WIDTH or 920,
-        height = db.WINDOW_HEIGHT or 600,
+        height = db.WINDOW_HEIGHT or 620,
         minWidth = 780,
-        minHeight = 520,
+        minHeight = 560,
         maxWidth = 1400,
         maxHeight = 900,
         pTab = pTab,
